@@ -1,0 +1,857 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Pillar 1 / Default Deny: reject any path not explicitly matched below.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Core Helpers (ordered: auth -> static validation -> document lookups)
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerified() && request.auth.uid == uid;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerified()
+        && request.auth.token.email.lower() == 'indo.betta.world@gmail.com';
+    }
+
+    // Synchronized verbatim with firebase-blueprint.json & src/shared/electionSchema.ts
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCode(code) {
+      return code is string
+        && code.size() >= 1
+        && code.size() <= 64
+        && code.matches('^[A-Za-z0-9_.\\-]+$');
+    }
+
+    function isValidOptionalCode(code) {
+      return code is string
+        && code.size() <= 64
+        && (code.size() == 0 || code.matches('^[A-Za-z0-9_.\\-]+$'));
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.size() >= 5
+        && email.size() <= 200
+        && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isValidHexColor(color) {
+      return color is string
+        && color.size() == 7
+        && color.matches('^#[0-9A-Fa-f]{6}$');
+    }
+
+    function isValidDateOrEmpty(val) {
+      return val is string
+        && val.size() <= 10
+        && val.matches('^(\\d{4}-\\d{2}-\\d{2})?$');
+    }
+
+    function isNonEmptyStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isOptionalStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isIntInRange(val, minVal, maxVal) {
+      return val is int && val >= minVal && val <= maxVal;
+    }
+
+    function isValidRole(role) {
+      return role in [
+        'SUPER ADMINISTRATOR',
+        'ADMINISTRATOR PARTAI',
+        'KETUA BAPILU',
+        'ADMIN BAPILU',
+        'KOORDINATOR SAKSI',
+        'ADMIN KABUPATEN',
+        'ADMIN KECAMATAN',
+        'KOORDINATOR DESA',
+        'SAKSI TPS',
+        'VERIFIKATOR',
+        'AUDITOR',
+        'PIMPINAN HANYA-BACA'
+      ];
+    }
+
+    function isValidScopeLevel(level) {
+      return level in ['NASIONAL', 'PROVINSI', 'KAB_KOTA', 'DAPIL', 'KECAMATAN', 'DESA', 'TPS'];
+    }
+
+    function isValidRegionLevel(level) {
+      return level in ['NEGARA', 'PROVINSI', 'KAB_KOTA', 'KECAMATAN', 'DESA'];
+    }
+
+    function isValidElectionType(t) {
+      return t in ['DPR_RI', 'DPRD_PROV', 'DPRD_KAB_KOTA'];
+    }
+
+    function isValidActiveStatus(s) {
+      return s in ['Aktif', 'Nonaktif'];
+    }
+
+    // Pillar 5: Total array guarding (bounded size + anchored element check)
+    function isValidAncestorCodes(arr) {
+      return arr is list
+        && arr.size() >= 1
+        && arr.size() <= 12
+        && arr[0] == 'NASIONAL'
+        && arr[0] is string
+        && (arr.size() < 2 || arr[1] is string)
+        && (arr.size() < 3 || arr[2] is string);
+    }
+
+    function hasCreateTimestamps(data) {
+      return data.createdAt == request.time && data.updatedAt == request.time;
+    }
+
+    function hasUpdateTimestamp(data) {
+      return data.updatedAt == request.time && data.createdAt == existing().createdAt;
+    }
+
+    // -------------------------------------------------------------------------
+    // RBAC Profile Lookups (single request-constant doc read keyed on auth.uid)
+    // -------------------------------------------------------------------------
+    function myProfilePath() {
+      return /databases/$(database)/documents/election_users/$(request.auth.uid);
+    }
+
+    function hasProfile() {
+      return isVerified() && exists(myProfilePath());
+    }
+
+    function myProfile() {
+      return get(myProfilePath()).data;
+    }
+
+    function isActiveUser() {
+      return isBootstrapAdmin()
+        || (hasProfile() && myProfile().status == 'Aktif');
+    }
+
+    function myRole() {
+      return isBootstrapAdmin() && !hasProfile()
+        ? 'SUPER ADMINISTRATOR'
+        : myProfile().role;
+    }
+
+    function myScopeLevel() {
+      return isBootstrapAdmin() && !hasProfile()
+        ? 'NASIONAL'
+        : myProfile().scopeLevel;
+    }
+
+    function myScopeCode() {
+      return isBootstrapAdmin() && !hasProfile()
+        ? 'NASIONAL'
+        : myProfile().scopeCode;
+    }
+
+    function isElectionAdmin() {
+      return isBootstrapAdmin()
+        || (hasProfile()
+            && myProfile().status == 'Aktif'
+            && myProfile().role in ['SUPER ADMINISTRATOR', 'ADMINISTRATOR PARTAI']);
+    }
+
+    function isNationalScope() {
+      return isElectionAdmin()
+        || (isActiveUser() && myScopeLevel() == 'NASIONAL' && myScopeCode() == 'NASIONAL');
+    }
+
+    function isBapiluManager() {
+      return isElectionAdmin()
+        || (hasProfile()
+            && myProfile().status == 'Aktif'
+            && myProfile().role in ['KETUA BAPILU', 'ADMIN BAPILU']);
+    }
+
+    function isKabupatenAdmin() {
+      return hasProfile()
+        && myProfile().status == 'Aktif'
+        && myProfile().role == 'ADMIN KABUPATEN';
+    }
+
+    function isRegionalAdmin() {
+      return hasProfile()
+        && myProfile().status == 'Aktif'
+        && myProfile().role in ['ADMIN KABUPATEN', 'ADMIN KECAMATAN'];
+    }
+
+    function isAuditViewer() {
+      return isElectionAdmin()
+        || (hasProfile()
+            && myProfile().status == 'Aktif'
+            && myProfile().role in ['AUDITOR', 'KETUA BAPILU']);
+    }
+
+    function withinMyScope(data) {
+      return isNationalScope()
+        || (data.ancestorCodes is list && myScopeCode() in data.ancestorCodes);
+    }
+
+    // -------------------------------------------------------------------------
+    // Pillar 2: Validation Blueprints (no existing()/diff() inside these!)
+    // -------------------------------------------------------------------------
+    function isValidMigration(data) {
+      return isValidCode(data.version)
+        && isNonEmptyStr(data.name, 2, 160)
+        && isOptionalStr(data.description, 600)
+        && data.status in ['Terpasang', 'Dirollback']
+        && isValidId(data.appliedByUid)
+        && isValidEmail(data.appliedByEmail)
+        && isOptionalStr(data.rollbackNotes, 600);
+    }
+
+    function isValidMigrationCreate(data) {
+      return data.keys().hasAll([
+          'version', 'name', 'description', 'status',
+          'appliedByUid', 'appliedByEmail', 'rollbackNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'version', 'name', 'description', 'status',
+          'appliedByUid', 'appliedByEmail', 'rollbackNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.appliedByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidMigration(data);
+    }
+
+    function isValidElectionUser(data) {
+      return isValidId(data.uid)
+        && isValidEmail(data.email)
+        && isValidEmail(data.emailLower)
+        && data.emailLower == data.email.lower()
+        && isNonEmptyStr(data.namaLengkap, 2, 160)
+        && isValidRole(data.role)
+        && isValidScopeLevel(data.scopeLevel)
+        && isValidCode(data.scopeCode)
+        && isNonEmptyStr(data.scopeName, 1, 160)
+        && isOptionalStr(data.tpsId, 128)
+        && isValidActiveStatus(data.status)
+        && isOptionalStr(data.inviteId, 128)
+        && isValidId(data.updatedByUid);
+    }
+
+    function isValidElectionUserCreate(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'emailLower', 'namaLengkap', 'role',
+          'scopeLevel', 'scopeCode', 'scopeName', 'tpsId',
+          'status', 'inviteId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'emailLower', 'namaLengkap', 'role',
+          'scopeLevel', 'scopeCode', 'scopeName', 'tpsId',
+          'status', 'inviteId', 'updatedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.updatedByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidElectionUser(data);
+    }
+
+    function isValidInvite(data) {
+      return isValidEmail(data.email)
+        && isValidEmail(data.emailLower)
+        && data.emailLower == data.email.lower()
+        && isNonEmptyStr(data.namaLengkap, 2, 160)
+        && isValidRole(data.role)
+        && isValidScopeLevel(data.scopeLevel)
+        && isValidCode(data.scopeCode)
+        && isNonEmptyStr(data.scopeName, 1, 160)
+        && isOptionalStr(data.tpsId, 128)
+        && data.status in ['Menunggu', 'Diterima', 'Dicabut']
+        && isValidId(data.invitedByUid)
+        && isValidEmail(data.invitedByEmail)
+        && isOptionalStr(data.claimedByUid, 128);
+    }
+
+    function isValidInviteCreate(data) {
+      return data.keys().hasAll([
+          'email', 'emailLower', 'namaLengkap', 'role',
+          'scopeLevel', 'scopeCode', 'scopeName', 'tpsId',
+          'status', 'invitedByUid', 'invitedByEmail', 'claimedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'email', 'emailLower', 'namaLengkap', 'role',
+          'scopeLevel', 'scopeCode', 'scopeName', 'tpsId',
+          'status', 'invitedByUid', 'invitedByEmail', 'claimedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.status == 'Menunggu'
+        && data.claimedByUid == ''
+        && data.invitedByUid == request.auth.uid
+        && data.invitedByEmail.lower() == request.auth.token.email.lower()
+        && hasCreateTimestamps(data)
+        && isValidInvite(data);
+    }
+
+    function isValidPeriod(data) {
+      return isValidCode(data.kode)
+        && isNonEmptyStr(data.nama, 3, 160)
+        && isIntInRange(data.tahun, 1999, 2100)
+        && data.status in ['Draf', 'Aktif', 'Arsip']
+        && data.jenisPemilihan is list
+        && data.jenisPemilihan.size() >= 1
+        && data.jenisPemilihan.size() <= 3
+        && data.jenisPemilihan.hasOnly(['DPR_RI', 'DPRD_PROV', 'DPRD_KAB_KOTA'])
+        && isValidDateOrEmpty(data.tanggalPemungutan)
+        && isOptionalStr(data.catatan, 600)
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidPeriodCreate(data) {
+      return data.keys().hasAll([
+          'kode', 'nama', 'tahun', 'status', 'jenisPemilihan',
+          'tanggalPemungutan', 'catatan', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'kode', 'nama', 'tahun', 'status', 'jenisPemilihan',
+          'tanggalPemungutan', 'catatan', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.createdByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidPeriod(data);
+    }
+
+    function isValidRegion(data) {
+      return isValidId(data.electionPeriodId)
+        && isValidCode(data.kode)
+        && isNonEmptyStr(data.nama, 2, 160)
+        && isValidRegionLevel(data.level)
+        && isValidOptionalCode(data.parentCode)
+        && ((data.level == 'NEGARA' && data.parentCode == '')
+            || (data.level != 'NEGARA' && data.parentCode.size() >= 1))
+        && isOptionalStr(data.parentName, 160)
+        && isValidAncestorCodes(data.ancestorCodes)
+        && isOptionalStr(data.kodeDesaSimo, 20)
+        && isOptionalStr(data.catatan, 600)
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidRegionCreate(data) {
+      return data.keys().hasAll([
+          'electionPeriodId', 'kode', 'nama', 'level', 'parentCode', 'parentName',
+          'ancestorCodes', 'kodeDesaSimo', 'catatan', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'electionPeriodId', 'kode', 'nama', 'level', 'parentCode', 'parentName',
+          'ancestorCodes', 'kodeDesaSimo', 'catatan', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.createdByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidRegion(data);
+    }
+
+    function isValidDapil(data) {
+      return isValidId(data.electionPeriodId)
+        && isValidCode(data.kode)
+        && isNonEmptyStr(data.nama, 2, 160)
+        && isValidElectionType(data.jenisPemilihan)
+        && isIntInRange(data.jumlahKursi, 1, 50)
+        && data.wilayahCodes is list
+        && data.wilayahCodes.size() <= 100
+        && (data.wilayahCodes.size() == 0 || data.wilayahCodes[0] is string)
+        && isOptionalStr(data.wilayahRingkas, 300)
+        && isValidAncestorCodes(data.ancestorCodes)
+        && isOptionalStr(data.catatan, 600)
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidDapilCreate(data) {
+      return data.keys().hasAll([
+          'electionPeriodId', 'kode', 'nama', 'jenisPemilihan', 'jumlahKursi',
+          'wilayahCodes', 'wilayahRingkas', 'ancestorCodes', 'catatan',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'electionPeriodId', 'kode', 'nama', 'jenisPemilihan', 'jumlahKursi',
+          'wilayahCodes', 'wilayahRingkas', 'ancestorCodes', 'catatan',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.createdByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidDapil(data);
+    }
+
+    function isValidTps(data) {
+      return isValidId(data.electionPeriodId)
+        && isValidCode(data.kode)
+        && isIntInRange(data.nomorTps, 1, 9999)
+        && isNonEmptyStr(data.namaTps, 2, 160)
+        && isValidOptionalCode(data.negaraCode)
+        && isValidOptionalCode(data.provinsiCode)
+        && isOptionalStr(data.provinsiNama, 160)
+        && isValidOptionalCode(data.kabKotaCode)
+        && isOptionalStr(data.kabKotaNama, 160)
+        && isValidOptionalCode(data.kecamatanCode)
+        && isOptionalStr(data.kecamatanNama, 160)
+        && isValidCode(data.desaCode)
+        && isNonEmptyStr(data.desaNama, 1, 160)
+        && isOptionalStr(data.dapilId, 128)
+        && isValidOptionalCode(data.dapilCode)
+        && isOptionalStr(data.dapilNama, 160)
+        && isIntInRange(data.dpt, 0, 10000)
+        && isIntInRange(data.dptb, 0, 10000)
+        && isIntInRange(data.dpk, 0, 10000)
+        && isIntInRange(data.totalPemilih, 0, 30000)
+        && data.totalPemilih == data.dpt + data.dptb + data.dpk
+        && isIntInRange(data.jumlahSaksiDibutuhkan, 1, 10)
+        && isOptionalStr(data.alamat, 300)
+        && isValidActiveStatus(data.status)
+        && isValidAncestorCodes(data.ancestorCodes)
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidTpsCreate(data) {
+      return data.keys().hasAll([
+          'electionPeriodId', 'kode', 'nomorTps', 'namaTps',
+          'negaraCode', 'provinsiCode', 'provinsiNama', 'kabKotaCode', 'kabKotaNama',
+          'kecamatanCode', 'kecamatanNama', 'desaCode', 'desaNama',
+          'dapilId', 'dapilCode', 'dapilNama',
+          'dpt', 'dptb', 'dpk', 'totalPemilih', 'jumlahSaksiDibutuhkan',
+          'alamat', 'status', 'ancestorCodes', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'electionPeriodId', 'kode', 'nomorTps', 'namaTps',
+          'negaraCode', 'provinsiCode', 'provinsiNama', 'kabKotaCode', 'kabKotaNama',
+          'kecamatanCode', 'kecamatanNama', 'desaCode', 'desaNama',
+          'dapilId', 'dapilCode', 'dapilNama',
+          'dpt', 'dptb', 'dpk', 'totalPemilih', 'jumlahSaksiDibutuhkan',
+          'alamat', 'status', 'ancestorCodes', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.createdByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidTps(data);
+    }
+
+    function isValidParty(data) {
+      return isValidId(data.electionPeriodId)
+        && isIntInRange(data.nomorUrut, 1, 99)
+        && isValidCode(data.kode)
+        && isNonEmptyStr(data.nama, 2, 160)
+        && isValidHexColor(data.warnaHex)
+        && data.isPartaiUtama is bool
+        && isValidActiveStatus(data.status)
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidPartyCreate(data) {
+      return data.keys().hasAll([
+          'electionPeriodId', 'nomorUrut', 'kode', 'nama', 'warnaHex',
+          'isPartaiUtama', 'status', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'electionPeriodId', 'nomorUrut', 'kode', 'nama', 'warnaHex',
+          'isPartaiUtama', 'status', 'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.createdByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidParty(data);
+    }
+
+    function isValidCandidate(data) {
+      return isValidId(data.electionPeriodId)
+        && isValidElectionType(data.jenisPemilihan)
+        && isValidId(data.dapilId)
+        && isOptionalStr(data.dapilNama, 160)
+        && isValidId(data.partyId)
+        && isOptionalStr(data.partyKode, 64)
+        && isIntInRange(data.nomorUrut, 1, 99)
+        && isNonEmptyStr(data.namaLengkap, 2, 160)
+        && data.jenisKelamin in ['Laki-laki', 'Perempuan', '']
+        && isOptionalStr(data.idAnggotaSimo, 50)
+        && isValidActiveStatus(data.status)
+        && isValidId(data.createdByUid);
+    }
+
+    function isValidCandidateCreate(data) {
+      return data.keys().hasAll([
+          'electionPeriodId', 'jenisPemilihan', 'dapilId', 'dapilNama',
+          'partyId', 'partyKode', 'nomorUrut', 'namaLengkap',
+          'jenisKelamin', 'idAnggotaSimo', 'status',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'electionPeriodId', 'jenisPemilihan', 'dapilId', 'dapilNama',
+          'partyId', 'partyKode', 'nomorUrut', 'namaLengkap',
+          'jenisKelamin', 'idAnggotaSimo', 'status',
+          'createdByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.createdByUid == request.auth.uid
+        && hasCreateTimestamps(data)
+        && isValidCandidate(data);
+    }
+
+    function isValidAuditLogCreate(data) {
+      return data.keys().hasAll([
+          'actorUid', 'actorEmail', 'actorRole', 'modul',
+          'aksi', 'targetId', 'ringkasan', 'electionPeriodId', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'actorUid', 'actorEmail', 'actorRole', 'modul',
+          'aksi', 'targetId', 'ringkasan', 'electionPeriodId', 'createdAt'
+        ])
+        && data.actorUid == request.auth.uid
+        && isValidEmail(data.actorEmail)
+        && data.actorEmail.lower() == request.auth.token.email.lower()
+        && isNonEmptyStr(data.actorRole, 1, 80)
+        && data.modul in ['AKSES', 'PERIODE', 'WILAYAH', 'DAPIL', 'TPS', 'PARTAI', 'CALEG', 'SKEMA', 'BACKUP']
+        && isNonEmptyStr(data.aksi, 2, 64)
+        && isOptionalStr(data.targetId, 128)
+        && isNonEmptyStr(data.ringkasan, 1, 500)
+        && isOptionalStr(data.electionPeriodId, 128)
+        && data.createdAt == request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Helper for Atomic Invite Claim (Pillar 7)
+    // -------------------------------------------------------------------------
+    function isMatchingInviteClaim(userId, data) {
+      return isValidId(data.inviteId)
+        && userId == request.auth.uid
+        && data.uid == request.auth.uid
+        && data.emailLower == request.auth.token.email.lower()
+        && data.status == 'Aktif'
+        && exists(/databases/$(database)/documents/election_invites/$(data.inviteId))
+        && get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.status == 'Menunggu'
+        && get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.emailLower == request.auth.token.email.lower()
+        && data.role == get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.role
+        && data.scopeLevel == get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.scopeLevel
+        && data.scopeCode == get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.scopeCode
+        && data.scopeName == get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.scopeName
+        && data.tpsId == get(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.tpsId
+        && getAfter(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.status == 'Diterima'
+        && getAfter(/databases/$(database)/documents/election_invites/$(data.inviteId)).data.claimedByUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    match /schema_migrations/{migrationId} {
+      allow get: if isVerified() && isValidId(migrationId) && isAuditViewer();
+      allow list: if isVerified() && isAuditViewer();
+      allow create: if isVerified()
+        && isValidId(migrationId)
+        && isValidMigrationCreate(incoming())
+        && isElectionAdmin();
+      allow update: if isVerified()
+        && isValidId(migrationId)
+        && isValidMigration(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'rollbackNotes', 'updatedAt'])
+        && isElectionAdmin();
+      allow delete: if false;
+    }
+
+    match /election_users/{userId} {
+      // Pillar 6: PII isolation — strictly owner or election admin.
+      allow get: if isVerified()
+        && isValidId(userId)
+        && (request.auth.uid == userId || isElectionAdmin());
+      allow list: if isVerified() && isElectionAdmin();
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidElectionUserCreate(incoming())
+        && incoming().uid == userId
+        && (
+          (isBootstrapAdmin()
+            && userId == request.auth.uid
+            && incoming().emailLower == request.auth.token.email.lower()
+            && incoming().role == 'SUPER ADMINISTRATOR'
+            && incoming().scopeLevel == 'NASIONAL'
+            && incoming().scopeCode == 'NASIONAL'
+            && incoming().status == 'Aktif')
+          || isMatchingInviteClaim(userId, incoming())
+          || isElectionAdmin()
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidElectionUser(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && (
+          // Tier 1: Election admin updates role, scope, name, or active status (uid/email immutable).
+          (isElectionAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'role', 'scopeLevel', 'scopeCode', 'scopeName',
+              'tpsId', 'status', 'updatedByUid', 'updatedAt'
+            ]))
+          // Tier 2: Owner may only update display name (never role, scope, or status).
+          || (request.auth.uid == userId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'updatedByUid', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if false;
+    }
+
+    match /election_invites/{inviteId} {
+      // Pillar 6: PII isolation — only matching verified invitee (on existing doc) or admin.
+      allow get: if isVerified()
+        && isValidId(inviteId)
+        && (isElectionAdmin()
+            || (resource != null && existing().emailLower == request.auth.token.email.lower()));
+      allow list: if isVerified() && isElectionAdmin();
+
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && isValidInviteCreate(incoming())
+        && isElectionAdmin();
+
+      allow update: if isVerified()
+        && isValidId(inviteId)
+        && isValidInvite(incoming())
+        && hasUpdateTimestamp(incoming())
+        && (
+          // Tier 1: Admin edits pending invite or revokes it.
+          (isElectionAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'role', 'scopeLevel', 'scopeCode', 'scopeName',
+              'tpsId', 'status', 'updatedAt'
+            ]))
+          // Tier 2: Invited user claims atomically with election_users/{uid} creation.
+          || (existing().status == 'Menunggu'
+            && existing().emailLower == request.auth.token.email.lower()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'claimedByUid', 'updatedAt'])
+            && incoming().status == 'Diterima'
+            && incoming().claimedByUid == request.auth.uid
+            && existsAfter(/databases/$(database)/documents/election_users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/election_users/$(request.auth.uid)).data.inviteId == inviteId)
+        );
+
+      allow delete: if isVerified() && isValidId(inviteId) && isElectionAdmin();
+    }
+
+    match /election_periods/{periodId} {
+      allow get: if isVerified() && isValidId(periodId) && isActiveUser();
+      allow list: if isVerified() && isActiveUser();
+
+      allow create: if isVerified()
+        && isValidId(periodId)
+        && isValidPeriodCreate(incoming())
+        && isBapiluManager();
+
+      allow update: if isVerified()
+        && isValidId(periodId)
+        && isValidPeriod(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kode', 'nama', 'tahun', 'status', 'jenisPemilihan',
+          'tanggalPemungutan', 'catatan', 'updatedAt'
+        ])
+        && isBapiluManager();
+
+      allow delete: if isVerified() && isValidId(periodId) && isElectionAdmin();
+    }
+
+    match /regions/{regionId} {
+      allow get: if isVerified() && isValidId(regionId) && withinMyScope(existing());
+      allow list: if isVerified()
+        && (isNationalScope()
+            || (isActiveUser() && myScopeCode() in resource.data.ancestorCodes));
+
+      allow create: if isVerified()
+        && isValidId(regionId)
+        && isValidRegionCreate(incoming())
+        && (isBapiluManager()
+            || (isKabupatenAdmin()
+                && incoming().level in ['KECAMATAN', 'DESA']
+                && myScopeCode() in incoming().ancestorCodes
+                && incoming().kode != myScopeCode())
+            || (isRegionalAdmin() && !isKabupatenAdmin()
+                && incoming().level == 'DESA'
+                && incoming().parentCode == myScopeCode()
+                && myScopeCode() in incoming().ancestorCodes));
+
+      allow update: if isVerified()
+        && isValidId(regionId)
+        && isValidRegion(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kode', 'nama', 'level', 'parentCode', 'parentName',
+          'ancestorCodes', 'kodeDesaSimo', 'catatan', 'updatedAt'
+        ])
+        && (isBapiluManager()
+            || (isKabupatenAdmin()
+                && existing().level in ['KECAMATAN', 'DESA']
+                && incoming().level in ['KECAMATAN', 'DESA']
+                && myScopeCode() in existing().ancestorCodes
+                && myScopeCode() in incoming().ancestorCodes)
+            || (isRegionalAdmin() && !isKabupatenAdmin()
+                && existing().level == 'DESA'
+                && incoming().level == 'DESA'
+                && existing().parentCode == myScopeCode()
+                && incoming().parentCode == myScopeCode()));
+
+      allow delete: if isVerified() && isValidId(regionId) && isBapiluManager();
+    }
+
+    match /dapils/{dapilId} {
+      allow get: if isVerified() && isValidId(dapilId) && withinMyScope(existing());
+      allow list: if isVerified()
+        && (isNationalScope()
+            || (isActiveUser() && myScopeCode() in resource.data.ancestorCodes));
+
+      allow create: if isVerified()
+        && isValidId(dapilId)
+        && isValidDapilCreate(incoming())
+        && (isBapiluManager()
+            || (isKabupatenAdmin() && myScopeCode() in incoming().ancestorCodes));
+
+      allow update: if isVerified()
+        && isValidId(dapilId)
+        && isValidDapil(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kode', 'nama', 'jenisPemilihan', 'jumlahKursi',
+          'wilayahCodes', 'wilayahRingkas', 'ancestorCodes', 'catatan', 'updatedAt'
+        ])
+        && (isBapiluManager()
+            || (isKabupatenAdmin()
+                && myScopeCode() in existing().ancestorCodes
+                && myScopeCode() in incoming().ancestorCodes));
+
+      allow delete: if isVerified() && isValidId(dapilId) && isBapiluManager();
+    }
+
+    match /tps/{tpsId} {
+      allow get: if isVerified() && isValidId(tpsId) && withinMyScope(existing());
+      allow list: if isVerified()
+        && (isNationalScope()
+            || (isActiveUser() && myScopeCode() in resource.data.ancestorCodes));
+
+      allow create: if isVerified()
+        && isValidId(tpsId)
+        && isValidTpsCreate(incoming())
+        && (isBapiluManager()
+            || (isKabupatenAdmin()
+                && incoming().kabKotaCode == myScopeCode()
+                && myScopeCode() in incoming().ancestorCodes)
+            || (isRegionalAdmin() && !isKabupatenAdmin()
+                && incoming().kecamatanCode == myScopeCode()
+                && myScopeCode() in incoming().ancestorCodes));
+
+      allow update: if isVerified()
+        && isValidId(tpsId)
+        && isValidTps(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kode', 'nomorTps', 'namaTps',
+          'negaraCode', 'provinsiCode', 'provinsiNama', 'kabKotaCode', 'kabKotaNama',
+          'kecamatanCode', 'kecamatanNama', 'desaCode', 'desaNama',
+          'dapilId', 'dapilCode', 'dapilNama',
+          'dpt', 'dptb', 'dpk', 'totalPemilih', 'jumlahSaksiDibutuhkan',
+          'alamat', 'status', 'ancestorCodes', 'updatedAt'
+        ])
+        && (isBapiluManager()
+            || (isKabupatenAdmin()
+                && existing().kabKotaCode == myScopeCode()
+                && incoming().kabKotaCode == myScopeCode()
+                && myScopeCode() in incoming().ancestorCodes)
+            || (isRegionalAdmin() && !isKabupatenAdmin()
+                && existing().kecamatanCode == myScopeCode()
+                && incoming().kecamatanCode == myScopeCode()
+                && myScopeCode() in incoming().ancestorCodes));
+
+      allow delete: if isVerified() && isValidId(tpsId) && isBapiluManager();
+    }
+
+    match /parties/{partyId} {
+      allow get: if isVerified() && isValidId(partyId) && isActiveUser();
+      allow list: if isVerified() && isActiveUser();
+
+      allow create: if isVerified()
+        && isValidId(partyId)
+        && isValidPartyCreate(incoming())
+        && isBapiluManager();
+
+      allow update: if isVerified()
+        && isValidId(partyId)
+        && isValidParty(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nomorUrut', 'kode', 'nama', 'warnaHex', 'isPartaiUtama', 'status', 'updatedAt'
+        ])
+        && isBapiluManager();
+
+      allow delete: if isVerified() && isValidId(partyId) && isBapiluManager();
+    }
+
+    match /candidates/{candidateId} {
+      allow get: if isVerified() && isValidId(candidateId) && isActiveUser();
+      allow list: if isVerified() && isActiveUser();
+
+      allow create: if isVerified()
+        && isValidId(candidateId)
+        && isValidCandidateCreate(incoming())
+        && (isBapiluManager() || isKabupatenAdmin());
+
+      allow update: if isVerified()
+        && isValidId(candidateId)
+        && isValidCandidate(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'jenisPemilihan', 'dapilId', 'dapilNama', 'partyId', 'partyKode',
+          'nomorUrut', 'namaLengkap', 'jenisKelamin', 'idAnggotaSimo', 'status', 'updatedAt'
+        ])
+        && (isBapiluManager() || isKabupatenAdmin());
+
+      allow delete: if isVerified() && isValidId(candidateId) && isBapiluManager();
+    }
+
+    match /election_audit_logs/{logId} {
+      // Immutable append-only audit trail.
+      allow get: if isVerified() && isValidId(logId) && isAuditViewer();
+      allow list: if isVerified() && isAuditViewer();
+
+      allow create: if isVerified()
+        && isValidId(logId)
+        && isValidAuditLogCreate(incoming())
+        && (isActiveUser()
+            || existsAfter(/databases/$(database)/documents/election_users/$(request.auth.uid)));
+
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}

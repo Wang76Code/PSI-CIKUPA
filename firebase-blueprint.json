@@ -1,0 +1,289 @@
+{
+  "entities": {
+    "SchemaMigration": {
+      "title": "SchemaMigration",
+      "description": "Versioned migration history record for Firestore election collections with rollback notes.",
+      "type": "object",
+      "properties": {
+        "version": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["Terpasang", "Dirollback"] },
+        "appliedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appliedByEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "rollbackNotes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Firestore serverTimestamp set on create." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Firestore serverTimestamp updated on write." }
+      },
+      "required": ["version", "name", "description", "status", "appliedByUid", "appliedByEmail", "rollbackNotes", "createdAt", "updatedAt"]
+    },
+    "ElectionUser": {
+      "title": "ElectionUser",
+      "description": "Private RBAC profile and regional scope for an authorized election module user. PII restricted to owner or election admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "emailLower": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "namaLengkap": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "SUPER ADMINISTRATOR",
+            "ADMINISTRATOR PARTAI",
+            "KETUA BAPILU",
+            "ADMIN BAPILU",
+            "KOORDINATOR SAKSI",
+            "ADMIN KABUPATEN",
+            "ADMIN KECAMATAN",
+            "KOORDINATOR DESA",
+            "SAKSI TPS",
+            "VERIFIKATOR",
+            "AUDITOR",
+            "PIMPINAN HANYA-BACA"
+          ]
+        },
+        "scopeLevel": { "type": "string", "enum": ["NASIONAL", "PROVINSI", "KAB_KOTA", "DAPIL", "KECAMATAN", "DESA", "TPS"] },
+        "scopeCode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tpsId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Aktif", "Nonaktif"] },
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "emailLower", "namaLengkap", "role", "scopeLevel", "scopeCode", "scopeName", "tpsId", "status", "inviteId", "updatedByUid", "createdAt", "updatedAt"]
+    },
+    "ElectionInvite": {
+      "title": "ElectionInvite",
+      "description": "Pre-registered email invite keyed by SHA-256 hex of lowercased email. Claimed atomically on first verified Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "emailLower": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "namaLengkap": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "role": {
+          "type": "string",
+          "enum": [
+            "SUPER ADMINISTRATOR",
+            "ADMINISTRATOR PARTAI",
+            "KETUA BAPILU",
+            "ADMIN BAPILU",
+            "KOORDINATOR SAKSI",
+            "ADMIN KABUPATEN",
+            "ADMIN KECAMATAN",
+            "KOORDINATOR DESA",
+            "SAKSI TPS",
+            "VERIFIKATOR",
+            "AUDITOR",
+            "PIMPINAN HANYA-BACA"
+          ]
+        },
+        "scopeLevel": { "type": "string", "enum": ["NASIONAL", "PROVINSI", "KAB_KOTA", "DAPIL", "KECAMATAN", "DESA", "TPS"] },
+        "scopeCode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "scopeName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "tpsId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["Menunggu", "Diterima", "Dicabut"] },
+        "invitedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invitedByEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["email", "emailLower", "namaLengkap", "role", "scopeLevel", "scopeCode", "scopeName", "tpsId", "status", "invitedByUid", "invitedByEmail", "claimedByUid", "createdAt", "updatedAt"]
+    },
+    "ElectionPeriod": {
+      "title": "ElectionPeriod",
+      "description": "Multi-period election cycle definition (e.g. Pemilu Legislatif 2024, 2029).",
+      "type": "object",
+      "properties": {
+        "kode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "nama": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "tahun": { "type": "integer", "description": "Election year between 1999 and 2100." },
+        "status": { "type": "string", "enum": ["Draf", "Aktif", "Arsip"] },
+        "jenisPemilihan": { "type": "array", "description": "1 to 3 strings from [DPR_RI, DPRD_PROV, DPRD_KAB_KOTA]." },
+        "tanggalPemungutan": { "type": "string", "maxLength": 10, "pattern": "^(\\d{4}-\\d{2}-\\d{2})?$" },
+        "catatan": { "type": "string", "maxLength": 600 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["kode", "nama", "tahun", "status", "jenisPemilihan", "tanggalPemungutan", "catatan", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Region": {
+      "title": "Region",
+      "description": "Hierarchical election administrative region (NEGARA, PROVINSI, KAB_KOTA, KECAMATAN, DESA).",
+      "type": "object",
+      "properties": {
+        "electionPeriodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "level": { "type": "string", "enum": ["NEGARA", "PROVINSI", "KAB_KOTA", "KECAMATAN", "DESA"] },
+        "parentCode": { "type": "string", "maxLength": 64 },
+        "parentName": { "type": "string", "maxLength": 160 },
+        "ancestorCodes": { "type": "array", "description": "1 to 12 strings starting with NASIONAL for scoped RBAC queries." },
+        "kodeDesaSimo": { "type": "string", "maxLength": 20 },
+        "catatan": { "type": "string", "maxLength": 600 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["electionPeriodId", "kode", "nama", "level", "parentCode", "parentName", "ancestorCodes", "kodeDesaSimo", "catatan", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Dapil": {
+      "title": "Dapil",
+      "description": "Electoral district (Daerah Pemilihan) and contested seat allocation.",
+      "type": "object",
+      "properties": {
+        "electionPeriodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "jenisPemilihan": { "type": "string", "enum": ["DPR_RI", "DPRD_PROV", "DPRD_KAB_KOTA"] },
+        "jumlahKursi": { "type": "integer", "description": "Contested seats between 1 and 50." },
+        "wilayahCodes": { "type": "array", "description": "0 to 100 region codes covered by this dapil." },
+        "wilayahRingkas": { "type": "string", "maxLength": 300 },
+        "ancestorCodes": { "type": "array", "description": "1 to 12 strings starting with NASIONAL for scoped RBAC queries." },
+        "catatan": { "type": "string", "maxLength": 600 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["electionPeriodId", "kode", "nama", "jenisPemilihan", "jumlahKursi", "wilayahCodes", "wilayahRingkas", "ancestorCodes", "catatan", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Tps": {
+      "title": "Tps",
+      "description": "Polling station (Tempat Pemungutan Suara) linked to region hierarchy, dapil, and voter roll counts.",
+      "type": "object",
+      "properties": {
+        "electionPeriodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "kode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "nomorTps": { "type": "integer", "description": "TPS sequence number between 1 and 9999." },
+        "namaTps": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "negaraCode": { "type": "string", "maxLength": 64 },
+        "provinsiCode": { "type": "string", "maxLength": 64 },
+        "provinsiNama": { "type": "string", "maxLength": 160 },
+        "kabKotaCode": { "type": "string", "maxLength": 64 },
+        "kabKotaNama": { "type": "string", "maxLength": 160 },
+        "kecamatanCode": { "type": "string", "maxLength": 64 },
+        "kecamatanNama": { "type": "string", "maxLength": 160 },
+        "desaCode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "desaNama": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "dapilId": { "type": "string", "maxLength": 128 },
+        "dapilCode": { "type": "string", "maxLength": 64 },
+        "dapilNama": { "type": "string", "maxLength": 160 },
+        "dpt": { "type": "integer", "description": "DPT voters between 0 and 10000." },
+        "dptb": { "type": "integer", "description": "DPTb voters between 0 and 10000." },
+        "dpk": { "type": "integer", "description": "DPK voters between 0 and 10000." },
+        "totalPemilih": { "type": "integer", "description": "Must equal dpt + dptb + dpk (0 to 30000)." },
+        "jumlahSaksiDibutuhkan": { "type": "integer", "description": "Required witnesses between 1 and 10." },
+        "alamat": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["Aktif", "Nonaktif"] },
+        "ancestorCodes": { "type": "array", "description": "1 to 12 strings starting with NASIONAL for scoped RBAC queries." },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["electionPeriodId", "kode", "nomorTps", "namaTps", "negaraCode", "provinsiCode", "provinsiNama", "kabKotaCode", "kabKotaNama", "kecamatanCode", "kecamatanNama", "desaCode", "desaNama", "dapilId", "dapilCode", "dapilNama", "dpt", "dptb", "dpk", "totalPemilih", "jumlahSaksiDibutuhkan", "alamat", "status", "ancestorCodes", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Party": {
+      "title": "Party",
+      "description": "Participating political party master record for an election period.",
+      "type": "object",
+      "properties": {
+        "electionPeriodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nomorUrut": { "type": "integer", "description": "Ballot number between 1 and 99." },
+        "kode": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9_.\\-]+$" },
+        "nama": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "warnaHex": { "type": "string", "minLength": 7, "maxLength": 7, "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "isPartaiUtama": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["Aktif", "Nonaktif"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["electionPeriodId", "nomorUrut", "kode", "nama", "warnaHex", "isPartaiUtama", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "Candidate": {
+      "title": "Candidate",
+      "description": "Legislative candidate linked to election period, dapil, party, and optionally existing SIMO idAnggota.",
+      "type": "object",
+      "properties": {
+        "electionPeriodId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "jenisPemilihan": { "type": "string", "enum": ["DPR_RI", "DPRD_PROV", "DPRD_KAB_KOTA"] },
+        "dapilId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "dapilNama": { "type": "string", "maxLength": 160 },
+        "partyId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "partyKode": { "type": "string", "maxLength": 64 },
+        "nomorUrut": { "type": "integer", "description": "Candidate ballot order between 1 and 99." },
+        "namaLengkap": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "jenisKelamin": { "type": "string", "enum": ["Laki-laki", "Perempuan", ""] },
+        "idAnggotaSimo": { "type": "string", "maxLength": 50 },
+        "status": { "type": "string", "enum": ["Aktif", "Nonaktif"] },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["electionPeriodId", "jenisPemilihan", "dapilId", "dapilNama", "partyId", "partyKode", "nomorUrut", "namaLengkap", "jenisKelamin", "idAnggotaSimo", "status", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ElectionAuditLog": {
+      "title": "ElectionAuditLog",
+      "description": "Append-only immutable audit trail for election module operations. Updates and deletes are strictly forbidden.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200, "pattern": "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$" },
+        "actorRole": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "modul": { "type": "string", "enum": ["AKSES", "PERIODE", "WILAYAH", "DAPIL", "TPS", "PARTAI", "CALEG", "SKEMA", "BACKUP"] },
+        "aksi": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "ringkasan": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "electionPeriodId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["actorUid", "actorEmail", "actorRole", "modul", "aksi", "targetId", "ringkasan", "electionPeriodId", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/schema_migrations/{migrationId}": {
+      "schema": { "$ref": "#/entities/SchemaMigration" },
+      "description": "Versioned schema migration history with rollback notes."
+    },
+    "/election_users/{userId}": {
+      "schema": { "$ref": "#/entities/ElectionUser" },
+      "description": "Private election RBAC user profiles keyed by Firebase Auth UID."
+    },
+    "/election_invites/{inviteId}": {
+      "schema": { "$ref": "#/entities/ElectionInvite" },
+      "description": "Email-based access invitations keyed by SHA-256 hex of lowercased email."
+    },
+    "/election_periods/{periodId}": {
+      "schema": { "$ref": "#/entities/ElectionPeriod" },
+      "description": "Election periods / cycles."
+    },
+    "/regions/{regionId}": {
+      "schema": { "$ref": "#/entities/Region" },
+      "description": "5-level administrative region hierarchy per election period."
+    },
+    "/dapils/{dapilId}": {
+      "schema": { "$ref": "#/entities/Dapil" },
+      "description": "Electoral districts (Dapil) and seat counts per election period."
+    },
+    "/tps/{tpsId}": {
+      "schema": { "$ref": "#/entities/Tps" },
+      "description": "Polling stations (TPS) with DPT, DPTb, DPK counts and ancestorCodes."
+    },
+    "/parties/{partyId}": {
+      "schema": { "$ref": "#/entities/Party" },
+      "description": "Political parties per election period."
+    },
+    "/candidates/{candidateId}": {
+      "schema": { "$ref": "#/entities/Candidate" },
+      "description": "Legislative candidates per election period, dapil, and party."
+    },
+    "/election_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/ElectionAuditLog" },
+      "description": "Append-only immutable audit log for election module changes."
+    }
+  }
+}

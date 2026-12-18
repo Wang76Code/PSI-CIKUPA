@@ -1,0 +1,53 @@
+PARTAI SOLIDARITAS INDONESIA (PSI),,,,,,,,,,,,,
+DEWAN PENGURUS CABANG (DPC) KECAMATAN CIKUPA – KABUPATEN TANGERANG,,,,,,,,,,,,,
+SISTEM DATABASE KEANGGOTAAN DAN STRUKTUR ORGANISASI TERPADU,,,,,,,,,,,,,
+"💡 PANDUAN: Seluruh indikator dan tabel rekapitulasi terhubung otomatis secara realtime dari 14 sheet desa & 1 sheet DPC. Masukkan data kader di masing-masing sheet desa; nomor urut dan statistik otomatis terupdate, sedangkan ID Anggota diisi secara manual.",,,,,,,,,,,,,
+,,,,,,,,,,,,,
+TOTAL ANGGOTA,,PENGURUS DPC,,STATUS AKTIF,,BELUM VERIFIKASI,,TIDAK AKTIF,,KADER LAKI-LAKI,,KADER PEREMPUAN,
+144,,2,,0,,0,,0,,111,,33,
+14 Basis Desa / Kelurahan,,Struktur Pengurus DPC,,Keanggotaan Terverifikasi,,Menunggu Validasi Data,,Non-Aktif / Mengundurkan Diri,,Total Kader Pria,,Total Kader Wanita,
+,,,,,,,,,,,,,
+📊 REKAPITULASI KEANGGOTAAN TINGKAT DESA & KELURAHAN,,,,,,,,,,,,📈 RINGKASAN DATA,
+,,,,,,,,,,,,,
+NO,DESA / KELURAHAN,KODE,TOTAL ANGGOTA,AKTIF,TIDAK AKTIF,BELUM VERIFIKASI,LAKI-LAKI,PEREMPUAN,% AKTIF,NAVIGASI SHEET,,DISTRIBUSI GENDER,JUMLAH
+1,BITUNG JAYA,BTJ,13,0,0,0,11,2,0.0%,Buka Sheet ↗,,Laki-laki,111
+2,BOJONG,BJG,10,0,0,0,9,1,0.0%,Buka Sheet ↗,,Perempuan,33
+3,BUDI MULYA,BDM,2,0,0,0,2,0,0.0%,Buka Sheet ↗,,,
+4,BUNDER,BDR,10,0,0,0,5,5,0.0%,Buka Sheet ↗,,STATUS KEANGGOTAAN,JUMLAH
+5,CIBADAK,CBD,5,0,0,0,5,0,0.0%,Buka Sheet ↗,,Aktif,0
+6,CIKUPA,CKP,18,0,0,0,14,4,0.0%,Buka Sheet ↗,,Tidak Aktif,0
+7,DUKUH,DKH,12,0,0,0,11,1,0.0%,Buka Sheet ↗,,Belum Terverifikasi,0
+8,PASIR GADUNG,PGD,15,0,0,0,10,5,0.0%,Buka Sheet ↗,,,
+9,PASIR JAYA,PJY,12,0,0,0,9,3,0.0%,Buka Sheet ↗,,STRUKTUR ORGANISASI,JUMLAH
+10,SUKADAMAI,SKD,11,0,0,0,8,3,0.0%,Buka Sheet ↗,,Pengurus DPC,2
+11,SUKAMULYA,SKM,6,0,0,0,3,3,0.0%,Buka Sheet ↗,,Kader Desa/Kelurahan,144
+12,SUKANAGARA,SKN,4,0,0,0,4,0,0.0%,Buka Sheet ↗,,,
+13,TALAGA,TLG,10,0,0,0,7,3,0.0%,Buka Sheet ↗,,,
+14,TALAGASARI,TLS,16,0,0,0,13,3,0.0%,Buka Sheet ↗,,,
+TOTAL,,14 DESA,144,0,0,0,111,33,0.0%,-,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+📊 VISUALISASI ANALITIK KEANGGOTAAN PSI KECAMATAN CIKUPA,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+,,,,,,,,,,,,,
+🚀 DIREKTORI & NAVIGASI CEPAT BASIS DATA ORGANISASI PSI KECAMATAN CIKUPA,,,,,,,,,,,,,
+🏢 DATA DPC CIKUPA ↗,,📍 BITUNG JAYA ↗,,📍 BOJONG ↗,,📍 BUDI MULYA ↗,,📍 BUNDER ↗,,📍 CIBADAK ↗,,📍 CIKUPA ↗,
+📍 DUKUH ↗,,📍 PASIR GADUNG ↗,,📍 PASIR JAYA ↗,,📍 SUKADAMAI ↗,,📍 SUKAMULYA ↗,,📍 SUKANAGARA ↗,,📍 TALAGA ↗,
+📍 TALAGASARI ↗,,📝 INPUT DATA ANGGOTA ↗,,🏠 KEMBALI KE ATAS ↗,,,,,,,,,

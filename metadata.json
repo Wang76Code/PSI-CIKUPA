@@ -1,0 +1,6 @@
+{
+  "name": "SIMO PSI – DPC Kecamatan Cikupa",
+  "description": "Sistem Informasi Manajemen Organisasi Partai Solidaritas Indonesia (PSI) DPC Kecamatan Cikupa, Kabupaten Tangerang berbasis Google Sheets.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
