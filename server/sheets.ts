@@ -1,15 +1,19 @@
 import crypto from 'node:crypto';
 import {
   ALL_EXPECTED_SHEETS,
+  APPS_SCRIPT_SPREADSHEET_ID,
   CORE_SHEETS,
   OFFICIAL_VILLAGES,
   SHEET_HEADERS,
   SUPPORTING_SHEETS,
+  TARGET_SPREADSHEET_TITLE,
   VILLAGE_SHEET_HEADERS,
   VILLAGE_SHEET_NAMES,
   calculateAge,
   formatTimestamp,
   getVillageCode,
+  isAppsScriptSpreadsheetId,
+  isTargetSpreadsheetTitle,
   maskNik,
   normalizeGender,
   normalizeKey,
@@ -20,6 +24,7 @@ import {
   toIsoDate,
 } from '../src/shared/schema.ts';
 import type { AuditReport, SheetAuditItem } from '../src/shared/schema.ts';
+import { AppsScriptFetchError, fetchAppsScriptSnapshot } from './appsScript.ts';
 import { computeRowVersion, sanitizeRawCellInput } from './security.ts';
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
@@ -34,6 +39,16 @@ export class SheetsApiError extends Error {
     super(message);
     this.status = status;
     this.code = code;
+  }
+}
+
+function assertNotAppsScriptReadOnly(spreadsheetId: string): void {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) {
+    throw new SheetsApiError(
+      'Koneksi Google Apps Script bersifat baca saja (read-only). Untuk menambah atau mengubah data, keluar lalu masuk dengan Google Sheets.',
+      403,
+      'READ_ONLY_APPS_SCRIPT',
+    );
   }
 }
 
@@ -207,6 +222,10 @@ async function sheetsFetch<T>(url: string, accessToken: string, init: RequestIni
 }
 
 export async function getSpreadsheetMeta(spreadsheetId: string, accessToken: string): Promise<SpreadsheetMeta> {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) {
+    const snapshot = await loadSnapshot(spreadsheetId, '', false);
+    return snapshot.meta;
+  }
   const fields = encodeURIComponent('spreadsheetId,properties.title,sheets.properties(sheetId,title,gridProperties.rowCount,gridProperties.columnCount)');
   const data = await sheetsFetch<{
     spreadsheetId: string;
@@ -242,6 +261,7 @@ export interface DriveSpreadsheetCandidate {
   matchedVillageCount?: number;
   matchedCoreCount?: number;
   isMatch: boolean;
+  isExactTarget?: boolean;
   matchScore: number;
 }
 
@@ -277,22 +297,23 @@ const CORE_MATCH_SHEETS: readonly string[] = [
   CORE_SHEETS.DESA_KELURAHAN,
 ];
 
-export function escapeDriveQueryLiteral(value: string): string {
+export function escapeDriveQueryLiteral(value: string, maxLength = 160): string {
   return String(value ?? '')
     .replace(/[\u0000-\u001F\u007F]/g, '')
     .trim()
-    .slice(0, 80)
+    .slice(0, maxLength)
     .replace(/\\/g, '\\\\')
     .replace(/'/g, "\\'");
 }
 
 export function scoreSpreadsheetTitle(name: string): number {
   const upper = String(name ?? '').toUpperCase();
-  let score = 0;
+  let score = isTargetSpreadsheetTitle(name) ? 1000 : 0;
   if (upper.includes('CIKUPA')) score += 40;
   if (/\bPSI\b/.test(upper) || upper.includes('PARTAI SOLIDARITAS')) score += 30;
   if (upper.includes('DATABASE')) score += 15;
   if (upper.includes('ORGANISASI') || upper.includes('DPC') || upper.includes('ANGGOTA')) score += 10;
+  if (upper.includes('TANGERANG')) score += 10;
   return score;
 }
 
@@ -412,6 +433,7 @@ function mapRawDriveFile(file: RawDriveFile): DriveSpreadsheetCandidate | null {
     ownerName: owner?.displayName?.trim() || owner?.emailAddress?.trim() || '',
     shared: Boolean(file.shared),
     isMatch: false,
+    isExactTarget: isTargetSpreadsheetTitle(name),
     matchScore: scoreSpreadsheetTitle(name),
   };
 }
@@ -430,7 +452,7 @@ async function queryDriveFiles(accessToken: string, q: string, pageSize: number)
 }
 
 export async function listDriveSpreadsheets(accessToken: string, search?: string): Promise<DriveSpreadsheetCandidate[]> {
-  const escaped = escapeDriveQueryLiteral(search ?? '');
+  const escaped = escapeDriveQueryLiteral(search ?? '', 80);
   const baseQ = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false";
   const q = escaped ? `${baseQ} and name contains '${escaped}'` : baseQ;
   const raw = await queryDriveFiles(accessToken, q, 30);
@@ -454,18 +476,21 @@ export async function discoverDatabaseSpreadsheets(
   }
 
   const sheetMime = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false";
+  const targetExactEscaped = escapeDriveQueryLiteral(TARGET_SPREADSHEET_TITLE, 160);
+  const targetQ = `${sheetMime} and (name = '${targetExactEscaped}' or (name contains 'PARTAI SOLIDARITAS' and name contains 'CIKUPA') or (name contains 'DATABASE ORGANISASI' and name contains 'CIKUPA'))`;
   const namedQ = `${sheetMime} and (name contains 'PSI' or name contains 'Cikupa' or name contains 'DATABASE ORGANISASI')`;
   const excelQ =
-    "(mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' or mimeType='application/vnd.ms-excel') and trashed=false and (name contains 'PSI' or name contains 'Cikupa')";
+    "(mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' or mimeType='application/vnd.ms-excel') and trashed=false and (name contains 'PSI' or name contains 'Cikupa' or name contains 'DATABASE ORGANISASI')";
 
-  const [recentRaw, namedRaw, excelRaw] = await Promise.all([
+  const [recentRaw, targetRaw, namedRaw, excelRaw] = await Promise.all([
     queryDriveFiles(accessToken, sheetMime, 30),
+    queryDriveFiles(accessToken, targetQ, 20).catch(() => [] as RawDriveFile[]),
     queryDriveFiles(accessToken, namedQ, 15).catch(() => [] as RawDriveFile[]),
-    queryDriveFiles(accessToken, excelQ, 5).catch(() => [] as RawDriveFile[]),
+    queryDriveFiles(accessToken, excelQ, 10).catch(() => [] as RawDriveFile[]),
   ]);
 
   const byId = new Map<string, DriveSpreadsheetCandidate>();
-  for (const raw of [...namedRaw, ...recentRaw]) {
+  for (const raw of [...targetRaw, ...namedRaw, ...recentRaw]) {
     const mapped = mapRawDriveFile(raw);
     if (mapped && !byId.has(mapped.spreadsheetId)) {
       byId.set(mapped.spreadsheetId, mapped);
@@ -478,7 +503,12 @@ export async function discoverDatabaseSpreadsheets(
       id: f.id,
       name: f.name?.trim() || 'File Excel',
       modifiedTime: f.modifiedTime ?? '',
-    }));
+    }))
+    .sort(
+      (a, b) =>
+        Number(isTargetSpreadsheetTitle(b.name)) - Number(isTargetSpreadsheetTitle(a.name)) ||
+        b.modifiedTime.localeCompare(a.modifiedTime),
+    );
 
   const candidates = [...byId.values()].sort(
     (a, b) => b.matchScore - a.matchScore || b.modifiedTime.localeCompare(a.modifiedTime),
@@ -509,10 +539,41 @@ export async function discoverDatabaseSpreadsheets(
 
   candidates.sort(
     (a, b) =>
+      Number(Boolean(b.isExactTarget)) - Number(Boolean(a.isExactTarget)) ||
       Number(b.isMatch) - Number(a.isMatch) ||
       b.matchScore - a.matchScore ||
       b.modifiedTime.localeCompare(a.modifiedTime),
   );
+
+  const exactMatches = candidates.filter((c) => c.isExactTarget);
+  if (exactMatches.length === 1) {
+    return {
+      recommendedId: exactMatches[0].spreadsheetId,
+      autoConnect: true,
+      files: candidates,
+      excelCandidates,
+      reason: 'single_match',
+    };
+  }
+  if (exactMatches.length > 1) {
+    const exactStructured = exactMatches.filter((c) => c.isMatch);
+    if (exactStructured.length === 1) {
+      return {
+        recommendedId: exactStructured[0].spreadsheetId,
+        autoConnect: true,
+        files: candidates,
+        excelCandidates,
+        reason: 'single_match',
+      };
+    }
+    return {
+      recommendedId: exactMatches[0].spreadsheetId,
+      autoConnect: false,
+      files: candidates,
+      excelCandidates,
+      reason: 'multiple_matches',
+    };
+  }
 
   const matches = candidates.filter((c) => c.isMatch);
   if (matches.length === 1) {
@@ -547,6 +608,24 @@ export async function loadSnapshot(
   accessToken: string,
   forceRefresh = false,
 ): Promise<CachedSnapshot> {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) {
+    const key = `${APPS_SCRIPT_SPREADSHEET_ID}::server`;
+    const existing = snapshotCache.get(key);
+    if (!forceRefresh && existing && Date.now() - existing.fetchedAt < CACHE_TTL_MS) {
+      return existing;
+    }
+    try {
+      const snapshot = await fetchAppsScriptSnapshot();
+      snapshotCache.set(key, snapshot);
+      return snapshot;
+    } catch (err) {
+      if (err instanceof AppsScriptFetchError) {
+        throw new SheetsApiError(err.message, err.status, err.code);
+      }
+      throw err;
+    }
+  }
+
   const key = snapshotCacheKey(spreadsheetId, accessToken);
   const existing = snapshotCache.get(key);
   if (!forceRefresh && existing && Date.now() - existing.fetchedAt < CACHE_TTL_MS) {
@@ -933,6 +1012,7 @@ export async function ensureSheetWithHeaders(
   sheetName: string,
   headers: readonly string[],
 ): Promise<{ created: boolean; actualTitle: string }> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   const meta = await getSpreadsheetMeta(spreadsheetId, accessToken);
   const existing = findSheetExact(meta, sheetName);
   if (!existing) {
@@ -987,6 +1067,7 @@ export async function writeRangeRaw(
   values: unknown[][],
   valueInputOption: 'RAW' | 'USER_ENTERED' = 'RAW',
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   const sanitized =
     valueInputOption === 'RAW'
       ? values.map((row) => row.map(sanitizeRawCellInput))
@@ -1006,6 +1087,7 @@ export async function batchWriteRaw(
   accessToken: string,
   data: Array<{ range: string; values: unknown[][] }>,
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   if (data.length === 0) return;
   const chunkSize = 400;
   for (let i = 0; i < data.length; i += chunkSize) {
@@ -1031,6 +1113,7 @@ export async function appendRowsRaw(
   rows: unknown[][],
   headerRow = 1,
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   if (rows.length === 0) return;
   const sanitized = rows.map((r) => r.map(sanitizeRawCellInput));
   const range = `${quoteSheetName(sheetName)}!A${headerRow}`;
@@ -1049,6 +1132,7 @@ export async function clearRange(
   accessToken: string,
   range: string,
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   await sheetsFetch(
     `${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}:clear`,
     accessToken,
@@ -1062,6 +1146,7 @@ export async function deleteSheetRow(
   sheetId: number,
   rowNumberOneBased: number,
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   await sheetsFetch(`${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, accessToken, {
     method: 'POST',
     body: JSON.stringify({
@@ -1087,6 +1172,7 @@ async function ensureSheetRowCapacity(
   meta: SheetMeta | undefined,
   requiredRowCount: number,
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   if (!meta || meta.rowCount <= 0 || meta.rowCount >= requiredRowCount) return;
   const extra = Math.max(requiredRowCount - meta.rowCount, 50);
   await sheetsFetch(`${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, accessToken, {
@@ -1114,6 +1200,7 @@ async function insertEmptyRowsAt(
   count: number,
   inheritFromBefore: boolean,
 ): Promise<void> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
   await sheetsFetch(`${SHEETS_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`, accessToken, {
     method: 'POST',
     body: JSON.stringify({
@@ -1143,6 +1230,7 @@ export async function getRangeFormulas(
   endRow: number,
   colCount: number,
 ): Promise<string[][]> {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) return [];
   if (endRow < startRow || colCount <= 0) return [];
   const endCol = columnIndexToLetter(Math.max(colCount - 1, 0));
   const range = `${quoteSheetName(sheetName)}!A${startRow}:${endCol}${endRow}`;
@@ -1161,6 +1249,7 @@ export async function getColumnFormulas(
   startRow: number,
   endRow: number,
 ): Promise<string[]> {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) return [];
   if (endRow < startRow || colIdxZeroBased < 0) return [];
   const colLetter = columnIndexToLetter(colIdxZeroBased);
   const range = `${quoteSheetName(sheetName)}!${colLetter}${startRow}:${colLetter}${endRow}`;
@@ -1361,7 +1450,7 @@ export async function writeAlignedRowsSafely(
 // Creates a fresh, properly structured 26-sheet PSI DPC Cikupa database spreadsheet.
 export async function createNewDatabaseSpreadsheet(
   accessToken: string,
-  title = 'DATABASE ORGANISASI PSI – DPC KECAMATAN CIKUPA KABUPATEN TANGERANG',
+  title = TARGET_SPREADSHEET_TITLE,
 ): Promise<SpreadsheetMeta> {
   const coreOrder = [
     CORE_SHEETS.DASHBOARD,
@@ -1492,7 +1581,7 @@ export async function auditSpreadsheet(spreadsheetId: string, accessToken: strin
   // Fetch formulas for the first 30 rows of each sheet to detect formula presence safely without huge payloads
   const formulaCountBySheet = new Map<string, number>();
   const chunkSize = 20;
-  for (let i = 0; i < meta.sheets.length; i += chunkSize) {
+  for (let i = 0; !isAppsScriptSpreadsheetId(spreadsheetId) && i < meta.sheets.length; i += chunkSize) {
     const chunk = meta.sheets.slice(i, i + chunkSize);
     const params = new URLSearchParams({ valueRenderOption: 'FORMULA' });
     for (const s of chunk) {
@@ -2210,6 +2299,7 @@ export async function appendActivityLog(
   sumber: string,
   keterangan: string,
 ): Promise<void> {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) return;
   try {
     const { actualTitle } = await ensureSheetWithHeaders(
       spreadsheetId,
@@ -2232,6 +2322,7 @@ export async function appendSupportingRow(
   sheetName: string,
   row: string[],
 ): Promise<void> {
+  if (isAppsScriptSpreadsheetId(spreadsheetId)) return;
   // Only append to supporting sheet if it already exists (never create unexpected sheets silently!)
   const found = findSheetExact(snapshot.meta, sheetName);
   if (!found) return;

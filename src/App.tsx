@@ -3,7 +3,12 @@ import type { FormEvent } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
 import { Loader2, ShieldCheck, X } from 'lucide-react';
 import type { SafeUser, UserPermissions } from './shared/schema';
-import { formatTimestamp } from './shared/schema';
+import {
+  APPS_SCRIPT_SPREADSHEET_ID,
+  TARGET_SPREADSHEET_TITLE,
+  formatTimestamp,
+  isAppsScriptSpreadsheetId,
+} from './shared/schema';
 import type { ElectionInviteDoc, ElectionUserDoc } from './shared/electionSchema';
 import { getElectionPermissions } from './shared/electionSchema';
 import {
@@ -78,9 +83,11 @@ interface SpreadsheetInfo {
   matchedVillageCount: number;
   anggotaCount: number;
   needsBootstrap: boolean;
+  isAppsScript?: boolean;
 }
 
 const LS_SPREADSHEET_ID = 'simo_psi_spreadsheet_id';
+const LS_SPREADSHEET_PINNED = 'simo_psi_spreadsheet_pinned';
 const LS_THEME = 'simo_psi_theme';
 const LS_CUSTOM_LOGO = 'simo_psi_custom_logo';
 const SS_AUTH_MODE = 'simo_psi_auth_mode';
@@ -115,6 +122,14 @@ function readSavedSpreadsheetId(): string {
     return localStorage.getItem(LS_SPREADSHEET_ID) || '';
   } catch {
     return '';
+  }
+}
+
+function readSpreadsheetPinned(): boolean {
+  try {
+    return localStorage.getItem(LS_SPREADSHEET_PINNED) === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -179,6 +194,8 @@ export default function App() {
   const [isSigningInGoogle, setIsSigningInGoogle] = useState(false);
   const [isSigningInElection, setIsSigningInElection] = useState(false);
   const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [appsScriptStatus, setAppsScriptStatus] = useState<'none' | 'needs_admin_secret' | 'ready'>('none');
+  const appsScriptActiveRef = useRef(false);
 
   // Election (Firestore) access state
   const [electionOnlyMode, setElectionOnlyMode] = useState(false);
@@ -288,7 +305,7 @@ export default function App() {
     }
   }, []);
 
-  const persistSpreadsheetInfo = useCallback((info: SpreadsheetInfo) => {
+  const persistSpreadsheetInfo = useCallback((info: SpreadsheetInfo, options?: { manualPin?: boolean }) => {
     setSpreadsheetInfo(info);
     setActiveSpreadsheetId(info.spreadsheetId);
     setSavedSpreadsheetId(info.spreadsheetId);
@@ -296,7 +313,14 @@ export default function App() {
     setConnectError(null);
     setLoginError(null);
     try {
-      localStorage.setItem(LS_SPREADSHEET_ID, info.spreadsheetId);
+      if (!isAppsScriptSpreadsheetId(info.spreadsheetId)) {
+        localStorage.setItem(LS_SPREADSHEET_ID, info.spreadsheetId);
+        if (options?.manualPin === true) {
+          localStorage.setItem(LS_SPREADSHEET_PINNED, '1');
+        } else if (options?.manualPin === false) {
+          localStorage.removeItem(LS_SPREADSHEET_PINNED);
+        }
+      }
     } catch {
       // ignore storage errors
     }
@@ -356,13 +380,19 @@ export default function App() {
           | { connected: false; discovery: SpreadsheetDiscoveryResult }
         >('/spreadsheets/auto-connect', {
           method: 'POST',
-          body: { preferredSpreadsheetId: readSavedSpreadsheetId() },
+          body: {
+            preferredSpreadsheetId: readSavedSpreadsheetId(),
+            manualPin: readSpreadsheetPinned(),
+          },
           overrideGoogleToken: overrideToken,
           skipAuthRedirect: true,
         });
         if (seq !== autoConnectSeqRef.current) return;
         if (res.connected) {
-          persistSpreadsheetInfo(res.spreadsheet);
+          persistSpreadsheetInfo(
+            res.spreadsheet,
+            res.source === 'saved' ? undefined : { manualPin: false },
+          );
           if (res.source === 'discovered') {
             notify('success', `Terhubung otomatis ke "${res.spreadsheet.title}".`);
           }
@@ -435,6 +465,23 @@ export default function App() {
   }, [notify]);
 
   useEffect(() => {
+    let active = true;
+    apiRequest<{ hasAppsScriptUrl?: boolean; appsScriptReady?: boolean }>('/config/public', {
+      skipAuthRedirect: true,
+    })
+      .then((cfg) => {
+        if (!active) return;
+        if (cfg.appsScriptReady) setAppsScriptStatus('ready');
+        else if (cfg.hasAppsScriptUrl) setAppsScriptStatus('needs_admin_secret');
+        else setAppsScriptStatus('none');
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
     const unsub = initAuth(
       (user, workspaceToken) => {
         setGoogleUser(user);
@@ -481,7 +528,9 @@ export default function App() {
         setPendingInvite(null);
         setIsBootstrapCandidate(false);
         setElectionOnlyMode(false);
-        setNeedsAuth(true);
+        if (!appsScriptActiveRef.current) {
+          setNeedsAuth(true);
+        }
         setIsCheckingAuth(false);
       },
     );
@@ -489,6 +538,7 @@ export default function App() {
   }, [runAutoConnect, refreshElectionAccess]);
 
   const handleGoogleSignIn = async (forceConsent = false) => {
+    appsScriptActiveRef.current = false;
     setIsSigningInGoogle(true);
     setAuthNotice(null);
     setConnectError(null);
@@ -518,6 +568,28 @@ export default function App() {
     } finally {
       setIsSigningInGoogle(false);
     }
+  };
+
+  const handleOpenAppsScriptLogin = () => {
+    autoConnectSeqRef.current++;
+    appsScriptActiveRef.current = true;
+    writeAuthMode(null);
+    setElectionOnlyMode(false);
+    setAutoConnecting(false);
+    setAuthNotice(null);
+    setConnectError(null);
+    setLoginError(null);
+    setActiveSpreadsheetId(APPS_SCRIPT_SPREADSHEET_ID);
+    setSpreadsheetInfo({
+      spreadsheetId: APPS_SCRIPT_SPREADSHEET_ID,
+      title: TARGET_SPREADSHEET_TITLE,
+      sheetCount: 0,
+      matchedVillageCount: 0,
+      anggotaCount: 0,
+      needsBootstrap: false,
+      isAppsScript: true,
+    });
+    setNeedsAuth(false);
   };
 
   const handleSignInElectionOnly = async () => {
@@ -606,6 +678,7 @@ export default function App() {
   };
 
   const handleSignOutGoogle = async () => {
+    appsScriptActiveRef.current = false;
     autoConnectSeqRef.current++;
     searchSeqRef.current++;
     electionSeqRef.current++;
@@ -636,6 +709,8 @@ export default function App() {
   };
 
   const handleOpenSpreadsheetPicker = useCallback(() => {
+    const wasAppsScript = appsScriptActiveRef.current;
+    appsScriptActiveRef.current = false;
     autoConnectSeqRef.current++;
     setAutoConnecting(false);
     setSessionToken(null);
@@ -645,6 +720,10 @@ export default function App() {
     setActiveSpreadsheetId(null);
     setConnectError(null);
     setScopeIssue('none');
+    if (wasAppsScript && !getGoogleAccessToken()) {
+      setNeedsAuth(true);
+      return;
+    }
     void loadDriveFiles('');
   }, [loadDriveFiles]);
 
@@ -665,7 +744,7 @@ export default function App() {
         body: { spreadsheetId },
         skipAuthRedirect: true,
       });
-      persistSpreadsheetInfo(info);
+      persistSpreadsheetInfo(info, { manualPin: true });
     } catch (err) {
       applyGoogleConnectError(err, 'Gagal menghubungkan spreadsheet.');
     } finally {
@@ -687,12 +766,15 @@ export default function App() {
             body: { title },
             skipAuthRedirect: true,
           });
-          persistSpreadsheetInfo({
-            ...created,
-            matchedVillageCount: 14,
-            anggotaCount: 0,
-            needsBootstrap: true,
-          });
+          persistSpreadsheetInfo(
+            {
+              ...created,
+              matchedVillageCount: 14,
+              anggotaCount: 0,
+              needsBootstrap: true,
+            },
+            { manualPin: true },
+          );
           notify('success', 'Spreadsheet database baru berhasil dibuat.');
         } catch (err) {
           applyGoogleConnectError(err, 'Gagal membuat spreadsheet.');
@@ -744,11 +826,20 @@ export default function App() {
     setLoginBusy(true);
     setLoginError(null);
     try {
-      const res = await apiRequest<{ sessionToken: string; user: SafeUser; permissions: UserPermissions }>('/auth/login', {
+      const res = await apiRequest<{
+        sessionToken: string;
+        user: SafeUser;
+        permissions: UserPermissions;
+        spreadsheet?: SpreadsheetInfo;
+      }>('/auth/login', {
         method: 'POST',
         body: { spreadsheetId: spreadsheetInfo.spreadsheetId, username, password },
         skipAuthRedirect: true,
       });
+      if (res.spreadsheet) {
+        setSpreadsheetInfo(res.spreadsheet);
+        setActiveSpreadsheetId(res.spreadsheet.spreadsheetId);
+      }
       setSessionToken(res.sessionToken);
       setAppUser(res.user);
       setPermissions(res.permissions);
@@ -771,15 +862,25 @@ export default function App() {
   };
 
   const handleAppLogout = async () => {
+    const wasAppsScript = Boolean(spreadsheetInfo && isAppsScriptSpreadsheetId(spreadsheetInfo.spreadsheetId));
     await apiRequest('/auth/logout', { method: 'POST', skipAuthRedirect: true }).catch(() => {});
     setSessionToken(null);
     setAppUser(null);
     setPermissions(null);
     setElectionOnlyMode(false);
+    if (wasAppsScript && !getGoogleAccessToken()) {
+      appsScriptActiveRef.current = false;
+      setSpreadsheetInfo(null);
+      setActiveSpreadsheetId(null);
+      setNeedsAuth(true);
+    }
     notify('info', 'Anda telah keluar dari sesi SIMO.');
   };
 
   const isSheetsConnected = Boolean(appUser && permissions && spreadsheetInfo && !electionOnlyMode);
+  const isAppsScriptMode = Boolean(
+    isSheetsConnected && spreadsheetInfo && isAppsScriptSpreadsheetId(spreadsheetInfo.spreadsheetId),
+  );
 
   const handleManualSync = async () => {
     setSyncing(true);
@@ -869,6 +970,8 @@ export default function App() {
           isSigningIn={isSigningInGoogle}
           onSignInElectionOnly={() => void handleSignInElectionOnly()}
           isSigningInElection={isSigningInElection}
+          appsScriptStatus={appsScriptStatus}
+          onOpenAppsScriptLogin={handleOpenAppsScriptLogin}
           notice={authNotice}
           customLogoUrl={customLogoUrl}
         />
@@ -957,6 +1060,7 @@ export default function App() {
             onBackToSpreadsheet={handleOpenSpreadsheetPicker}
             onSignOutGoogle={() => void handleSignOutGoogle()}
             onEnterElectionOnly={canShortcutToElection ? handleEnterElectionOnly : undefined}
+            hasGoogleSession={Boolean(googleUser && getGoogleAccessToken())}
             customLogoUrl={customLogoUrl}
           />
           {overlays}
@@ -1016,7 +1120,14 @@ export default function App() {
         onManualSync={handleManualSync}
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
-        onOpenChangePassword={() => { setPwError(null); setPwOpen(true); }}
+        onOpenChangePassword={() => {
+          if (isAppsScriptMode) {
+            notify('info', 'Kata sandi akun environment dikelola melalui pengaturan server (SUPER_ADMIN_PASSWORD).');
+            return;
+          }
+          setPwError(null);
+          setPwOpen(true);
+        }}
         onLogout={isSheetsConnected ? () => void handleAppLogout() : () => void handleSignOutGoogle()}
         onJumpToMember={(id) => {
           setJumpMemberId(id);
@@ -1028,6 +1139,14 @@ export default function App() {
         electionPermissions={electionPermissions}
         onConnectSheets={!isSheetsConnected ? handleConnectSheetsFromElection : undefined}
       >
+        {isAppsScriptMode && (
+          <div className="mb-4 rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-white dark:bg-[#14171C] px-4 py-2.5 flex items-center gap-2.5 text-xs text-[#4B5563] dark:text-[#9CA3AF] no-print">
+            <ShieldCheck className="h-4 w-4 text-[#C81E2B] shrink-0" />
+            <span>
+              Mode baca saja via Google Apps Script. Data anggota, pengurus, wilayah, dan log tampil langsung dari server; untuk menambah atau mengubah data, keluar lalu masuk dengan Google Sheets.
+            </span>
+          </div>
+        )}
         {showHybridActivationBanner && (
           <div className="mb-4 rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-white dark:bg-[#14171C] px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
             <div className="flex items-center gap-2.5 min-w-0 flex-1 text-sm">

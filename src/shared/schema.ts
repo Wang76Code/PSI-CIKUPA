@@ -1,6 +1,33 @@
 // Shared schema, constants, RBAC permissions, and data utilities.
 // Kept strictly compatible with Node 22 native TypeScript stripping (no enums, no parameter properties).
 
+// Canonical Google Spreadsheet database title for automatic discovery & connection.
+export const TARGET_SPREADSHEET_TITLE =
+  'DATABASE ORGANISASI PARTAI SOLIDARITAS INDONESIA (PSI) DPC KECAMATAN CIKUPA – KABUPATEN TANGERANG';
+
+export function normalizeSpreadsheetTitle(value: string): string {
+  return String(value ?? '')
+    .trim()
+    .replace(/\.(xlsx|xls)$/i, '')
+    .replace(/[\u2010-\u2015\u2212-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toUpperCase();
+}
+
+const NORMALIZED_TARGET_SPREADSHEET_TITLE = normalizeSpreadsheetTitle(TARGET_SPREADSHEET_TITLE);
+
+export function isTargetSpreadsheetTitle(value: string): boolean {
+  return normalizeSpreadsheetTitle(value) === NORMALIZED_TARGET_SPREADSHEET_TITLE;
+}
+
+// Sentinel ID (matches 15+ char pattern) for the optional server-side APPS_SCRIPT_URL read-only bridge.
+export const APPS_SCRIPT_SPREADSHEET_ID = 'apps-script-live-bridge';
+
+export function isAppsScriptSpreadsheetId(value: string): boolean {
+  return String(value ?? '').trim() === APPS_SCRIPT_SPREADSHEET_ID;
+}
+
 export const CORE_SHEETS = {
   DASHBOARD: 'DASHBOARD',
   USERS: 'USERS',
@@ -739,6 +766,35 @@ export function getPermissions(user: Pick<SafeUser, 'role' | 'wilayahAkses'>): U
     canViewLogs: isSuper || isDpc || isDprt,
     isAllRegions: hasAllRegions,
     allowedVillage: hasAllRegions ? null : wilayah,
+  };
+}
+
+export function getAppsScriptReadOnlyPermissions(user: Pick<SafeUser, 'role' | 'wilayahAkses'>): UserPermissions {
+  const role = normalizeRole(user.role);
+  const isPrivileged = role === 'SUPER ADMIN' || role === 'ADMIN DPC';
+  return {
+    canViewFullNik: isPrivileged,
+    canOverrideDuplicateNik: false,
+    canManageUsers: false,
+    canManageSettings: false,
+    canBackupRestore: false,
+    canAuditMigrate: false,
+    canCreateAnggota: false,
+    canEditAnggota: false,
+    canDeleteAnggota: false,
+    canPermanentDelete: false,
+    canManageDpc: false,
+    canManageDprt: false,
+    canManageJabatan: false,
+    canManageWilayah: false,
+    canManageRapat: false,
+    canDeleteRapat: false,
+    canManageAbsensi: false,
+    canImport: false,
+    canExport: true,
+    canViewLogs: isPrivileged,
+    isAllRegions: true,
+    allowedVillage: null,
   };
 }
 

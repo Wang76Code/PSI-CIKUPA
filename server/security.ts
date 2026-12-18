@@ -397,7 +397,24 @@ export function isValidAppsScriptUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl);
     if (parsed.protocol !== 'https:') return false;
-    return parsed.hostname === 'script.google.com';
+    if (parsed.username || parsed.password) return false;
+    if (parsed.hostname !== 'script.google.com') return false;
+    return (
+      parsed.pathname.startsWith('/macros/s/') &&
+      parsed.pathname.endsWith('/exec') &&
+      parsed.pathname.length > '/macros/s//exec'.length
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedAppsScriptRedirectUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    return parsed.hostname === 'script.google.com' || parsed.hostname === 'script.googleusercontent.com';
   } catch {
     return false;
   }

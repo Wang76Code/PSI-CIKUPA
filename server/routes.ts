@@ -1,9 +1,11 @@
 import { Router } from 'express';
+import type { NextFunction, Response } from 'express';
 import { z } from 'zod';
 import {
   CORE_SHEETS,
   SHEET_HEADERS,
   SUPPORTING_SHEETS,
+  TARGET_SPREADSHEET_TITLE,
   VILLAGE_SHEET_NAMES,
   buildJabatanOrderMap,
   calculateAge,
@@ -11,8 +13,11 @@ import {
   compareJabatan,
   extractSpreadsheetId,
   formatTimestamp,
+  getAppsScriptReadOnlyPermissions,
   getPermissions,
+  isAppsScriptSpreadsheetId,
   isEmptyJabatan,
+  isTargetSpreadsheetTitle,
   maskNik,
   normalizeGender,
   normalizeMemberId,
@@ -43,7 +48,7 @@ import {
   withSpreadsheetLock,
   writeAlignedRowsSafely,
 } from './sheets.ts';
-import type { SheetFieldName } from './sheets.ts';
+import type { SheetFieldName, SpreadsheetDiscoveryResult } from './sheets.ts';
 import {
   checkLoginLockout,
   clearFailedLogins,
@@ -52,6 +57,7 @@ import {
   destroyUserSessions,
   hashPassword,
   isRecognizedPasswordHash,
+  isValidAppsScriptUrl,
   recordFailedLogin,
   timingSafeStringEqual,
   verifyPassword,
@@ -137,11 +143,15 @@ export function createApiRouter(): Router {
 
   // Public runtime metadata (no secrets)
   router.get('/config/public', (_req, res) => {
+    const hasEnvSuperAdmin = Boolean(process.env.SUPER_ADMIN_USERNAME?.trim() && process.env.SUPER_ADMIN_PASSWORD?.trim());
+    const hasAppsScriptUrl = isValidAppsScriptUrl(process.env.APPS_SCRIPT_URL?.trim() ?? '');
     res.json({
       hasDefaultSpreadsheet: Boolean(process.env.DEFAULT_SPREADSHEET_ID?.trim()),
       defaultSpreadsheetId: process.env.DEFAULT_SPREADSHEET_ID?.trim() || '',
-      hasEnvSuperAdmin: Boolean(process.env.SUPER_ADMIN_USERNAME?.trim() && process.env.SUPER_ADMIN_PASSWORD?.trim()),
-      hasAppsScriptUrl: Boolean(process.env.APPS_SCRIPT_URL?.trim()),
+      targetSpreadsheetTitle: TARGET_SPREADSHEET_TITLE,
+      hasEnvSuperAdmin,
+      hasAppsScriptUrl,
+      appsScriptReady: hasAppsScriptUrl && hasEnvSuperAdmin,
     });
   });
 
@@ -176,29 +186,64 @@ export function createApiRouter(): Router {
     }
   });
 
-  // Automatically connect to configured default, last-used, or uniquely matched PSI Cikupa spreadsheet in Drive
+  // Automatically connect to configured default, exact target title, last-used, or uniquely matched PSI Cikupa spreadsheet in Drive
   router.post('/spreadsheets/auto-connect', requireGoogleToken, async (req: AuthedRequest, res) => {
     try {
       const defaultId = extractSpreadsheetId(process.env.DEFAULT_SPREADSHEET_ID ?? '');
       const preferredId = extractSpreadsheetId(String(req.body?.preferredSpreadsheetId ?? ''));
-      const candidates: Array<{ id: string; source: 'default' | 'saved' }> = [];
-      if (defaultId) candidates.push({ id: defaultId, source: 'default' });
-      if (preferredId && preferredId !== defaultId) candidates.push({ id: preferredId, source: 'saved' });
+      const manualPin = req.body?.manualPin === true;
 
-      for (const cand of candidates) {
+      if (defaultId) {
         try {
-          const spreadsheet = await inspectSpreadsheetSummary(cand.id, req.googleToken!);
-          res.json({ connected: true, source: cand.source, spreadsheet });
+          const spreadsheet = await inspectSpreadsheetSummary(defaultId, req.googleToken!);
+          res.json({ connected: true, source: 'default', spreadsheet });
           return;
         } catch (err) {
           if (err instanceof SheetsApiError && (err.status === 401 || err.code === 'SHEETS_SCOPE_MISSING')) {
             throw err;
           }
-          // Saved or default ID is no longer accessible/found; fall through to Drive auto-discovery.
         }
       }
 
-      const discovery = await discoverDatabaseSpreadsheets(req.googleToken!);
+      let savedSummary: Awaited<ReturnType<typeof inspectSpreadsheetSummary>> | null = null;
+      if (preferredId && preferredId !== defaultId) {
+        try {
+          savedSummary = await inspectSpreadsheetSummary(preferredId, req.googleToken!);
+          if (manualPin || isTargetSpreadsheetTitle(savedSummary.title)) {
+            res.json({ connected: true, source: 'saved', spreadsheet: savedSummary });
+            return;
+          }
+        } catch (err) {
+          if (err instanceof SheetsApiError && (err.status === 401 || err.code === 'SHEETS_SCOPE_MISSING')) {
+            throw err;
+          }
+        }
+      }
+
+      let discovery: SpreadsheetDiscoveryResult;
+      try {
+        discovery = await discoverDatabaseSpreadsheets(req.googleToken!);
+      } catch (err) {
+        if (err instanceof SheetsApiError && (err.status === 401 || err.code === 'SHEETS_SCOPE_MISSING')) {
+          throw err;
+        }
+        if (savedSummary) {
+          res.json({ connected: true, source: 'saved', spreadsheet: savedSummary });
+          return;
+        }
+        throw err;
+      }
+
+      const recommendedCandidate = discovery.recommendedId
+        ? discovery.files.find((f) => f.spreadsheetId === discovery.recommendedId)
+        : undefined;
+
+      // Upgrade an unpinned saved spreadsheet to the exact target database when discovered; otherwise keep the saved file.
+      if (savedSummary && !(discovery.autoConnect && recommendedCandidate?.isExactTarget)) {
+        res.json({ connected: true, source: 'saved', spreadsheet: savedSummary });
+        return;
+      }
+
       if (discovery.autoConnect && discovery.recommendedId) {
         try {
           const spreadsheet = await inspectSpreadsheetSummary(discovery.recommendedId, req.googleToken!);
@@ -207,6 +252,10 @@ export function createApiRouter(): Router {
         } catch (err) {
           if (err instanceof SheetsApiError && (err.status === 401 || err.code === 'SHEETS_SCOPE_MISSING')) {
             throw err;
+          }
+          if (savedSummary) {
+            res.json({ connected: true, source: 'saved', spreadsheet: savedSummary });
+            return;
           }
         }
       }
@@ -225,6 +274,10 @@ export function createApiRouter(): Router {
         res.status(400).json({ error: 'ID Google Spreadsheet tidak valid.' });
         return;
       }
+      if (isAppsScriptSpreadsheetId(sid)) {
+        res.status(403).json({ error: 'Gunakan tombol Masuk via Google Apps Script untuk koneksi ini.' });
+        return;
+      }
       const summary = await inspectSpreadsheetSummary(sid, req.googleToken!);
       res.json(summary);
     } catch (err) {
@@ -237,7 +290,7 @@ export function createApiRouter(): Router {
     try {
       const title =
         String(req.body?.title ?? '').trim().slice(0, 160) ||
-        'DATABASE ORGANISASI PSI – DPC KECAMATAN CIKUPA KABUPATEN TANGERANG';
+        TARGET_SPREADSHEET_TITLE;
       const meta = await createNewDatabaseSpreadsheet(req.googleToken!, title);
       const hasEnvAdmin = Boolean(process.env.SUPER_ADMIN_USERNAME?.trim() && process.env.SUPER_ADMIN_PASSWORD?.trim());
       res.status(201).json({
@@ -258,6 +311,10 @@ export function createApiRouter(): Router {
       const sid = extractSpreadsheetId(parsed.spreadsheetId);
       if (!sid) {
         res.status(400).json({ error: 'ID Spreadsheet tidak valid.' });
+        return;
+      }
+      if (isAppsScriptSpreadsheetId(sid)) {
+        res.status(403).json({ error: 'Koneksi Google Apps Script bersifat baca saja dan tidak mendukung pembuatan akun baru.' });
         return;
       }
       if (process.env.SUPER_ADMIN_USERNAME?.trim() && process.env.SUPER_ADMIN_PASSWORD?.trim()) {
@@ -323,8 +380,18 @@ export function createApiRouter(): Router {
     }
   });
 
-  // Username + Password login verified against USERS sheet (or env Super Admin override)
-  router.post('/auth/login', requireGoogleToken, async (req: AuthedRequest, res) => {
+  function requireGoogleTokenUnlessAppsScript(req: AuthedRequest, res: Response, next: NextFunction): void {
+    const rawSid = typeof req.body?.spreadsheetId === 'string' ? req.body.spreadsheetId : '';
+    const sid = extractSpreadsheetId(rawSid);
+    if (sid && isAppsScriptSpreadsheetId(sid)) {
+      next();
+      return;
+    }
+    requireGoogleToken(req, res, next);
+  }
+
+  // Username + Password login verified against USERS sheet (or env Super Admin override / Apps Script bridge)
+  router.post('/auth/login', requireGoogleTokenUnlessAppsScript, async (req: AuthedRequest, res) => {
     try {
       const parsed = loginSchema.parse(req.body);
       const sid = extractSpreadsheetId(parsed.spreadsheetId);
@@ -344,9 +411,57 @@ export function createApiRouter(): Router {
         return;
       }
 
-      // Check optional env Super Admin first (always overrides fallback hash)
       const envUser = process.env.SUPER_ADMIN_USERNAME?.trim();
       const envPass = process.env.SUPER_ADMIN_PASSWORD?.trim();
+
+      if (isAppsScriptSpreadsheetId(sid)) {
+        if (!isValidAppsScriptUrl(process.env.APPS_SCRIPT_URL?.trim() ?? '')) {
+          res.status(503).json({
+            error: 'APPS_SCRIPT_URL belum dikonfigurasi pada environment server.',
+            code: 'APPS_SCRIPT_NOT_CONFIGURED',
+          });
+          return;
+        }
+        if (!envUser || !envPass) {
+          res.status(403).json({
+            error: 'Atur SUPER_ADMIN_USERNAME dan SUPER_ADMIN_PASSWORD di Environment Variables / Secrets server terlebih dahulu untuk melindungi login Apps Script.',
+            code: 'APPS_SCRIPT_AUTH_REQUIRED',
+          });
+          return;
+        }
+        if (parsed.username.toLowerCase() !== envUser.toLowerCase() || !timingSafeStringEqual(parsed.password, envPass)) {
+          const fail = recordFailedLogin(ip, parsed.username);
+          const msg = fail.locked
+            ? 'Username atau kata sandi salah. Akun dikunci sementara selama 15 menit.'
+            : `Username atau kata sandi salah. Sisa percobaan: ${fail.attemptsLeft}.`;
+          res.status(fail.locked ? 429 : 401).json({ error: msg, attemptsLeft: fail.attemptsLeft });
+          return;
+        }
+        const summary = await inspectSpreadsheetSummary(sid, '');
+        clearFailedLogins(ip, parsed.username);
+        const now = formatTimestamp();
+        const safeUser: SafeUser = {
+          idUser: 'USR-ENV',
+          namaLengkap: 'Super Administrator',
+          username: envUser,
+          role: 'SUPER ADMIN',
+          tingkatAkses: 'DPC',
+          wilayahAkses: 'SEMUA',
+          statusAkun: 'Aktif',
+          terakhirLogin: now,
+          dibuatPada: now,
+        };
+        const session = createSession(sid, safeUser);
+        res.json({
+          sessionToken: session.token,
+          user: safeUser,
+          permissions: getAppsScriptReadOnlyPermissions(safeUser),
+          spreadsheet: { ...summary, needsBootstrap: false, isAppsScript: true },
+        });
+        return;
+      }
+
+      // Check optional env Super Admin first (always overrides fallback hash)
       if (envUser && envPass && parsed.username.toLowerCase() === envUser.toLowerCase()) {
         if (!timingSafeStringEqual(parsed.password, envPass)) {
           const fail = recordFailedLogin(ip, parsed.username);

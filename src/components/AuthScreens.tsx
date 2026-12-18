@@ -5,6 +5,7 @@ import {
   Check,
   ChevronRight,
   Copy,
+  Database,
   ExternalLink,
   Eye,
   EyeOff,
@@ -19,6 +20,7 @@ import {
 } from 'lucide-react';
 import type { ElectionInviteDoc } from '../shared/electionSchema';
 import { formatElectionScopeBadge } from '../shared/electionSchema';
+import { TARGET_SPREADSHEET_TITLE } from '../shared/schema';
 import { PsiLogo } from './PsiLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import { ErrorBanner, btnPrimary, btnSecondary, inputClass, labelClass } from './UiPrimitives';
@@ -33,6 +35,7 @@ export interface DriveSpreadsheetCandidate {
   matchedVillageCount?: number;
   matchedCoreCount?: number;
   isMatch: boolean;
+  isExactTarget?: boolean;
   matchScore: number;
 }
 
@@ -81,6 +84,8 @@ export function SignedOutLanding({
   isSigningIn,
   onSignInElectionOnly,
   isSigningInElection,
+  appsScriptStatus = 'none',
+  onOpenAppsScriptLogin,
   notice,
   customLogoUrl,
 }: {
@@ -88,6 +93,8 @@ export function SignedOutLanding({
   isSigningIn: boolean;
   onSignInElectionOnly?: () => void;
   isSigningInElection?: boolean;
+  appsScriptStatus?: 'none' | 'needs_admin_secret' | 'ready';
+  onOpenAppsScriptLogin?: () => void;
   notice: string | null;
   customLogoUrl?: string | null;
 }) {
@@ -132,7 +139,7 @@ export function SignedOutLanding({
                 Hubungkan Google Sheets
               </h2>
               <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 leading-relaxed">
-                Masuk dengan akun Google yang memiliki akses ke spreadsheet database organisasi PSI DPC Cikupa. Aplikasi akan menemukan dan menghubungkannya secara otomatis.
+                Masuk dengan akun Google yang memiliki akses ke spreadsheet <strong className="font-medium text-[#111827] dark:text-[#F3F4F6]">{TARGET_SPREADSHEET_TITLE}</strong>. Aplikasi akan menemukannya dan menghubungkan langsung secara otomatis.
               </p>
             </div>
 
@@ -169,6 +176,29 @@ export function SignedOutLanding({
                 <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
                   Untuk Saksi TPS &amp; tim BAPILU tanpa perlu akses file Google Sheets organisasi.
                 </p>
+              </div>
+            )}
+
+            {appsScriptStatus === 'ready' && onOpenAppsScriptLogin && (
+              <div className="space-y-1.5">
+                <button
+                  type="button"
+                  onClick={onOpenAppsScriptLogin}
+                  disabled={isSigningIn || isSigningInElection}
+                  className={`${btnSecondary} w-full py-2.5`}
+                >
+                  <Database className="h-4 w-4 text-[#C81E2B]" />
+                  <span>Masuk via Apps Script (Baca Saja)</span>
+                </button>
+                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
+                  Memuat data langsung dari URL Apps Script server menggunakan akun admin.
+                </p>
+              </div>
+            )}
+
+            {appsScriptStatus === 'needs_admin_secret' && (
+              <div className="rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-[#F8F9FA] dark:bg-[#1C2028] px-3 py-2 text-[11px] text-[#4B5563] dark:text-[#9CA3AF] leading-snug">
+                URL Apps Script terdeteksi di server. Tambahkan <span className="font-mono">SUPER_ADMIN_USERNAME</span> dan <span className="font-mono">SUPER_ADMIN_PASSWORD</span> di pengaturan server untuk mengaktifkan login baca saja yang aman.
               </div>
             )}
 
@@ -210,7 +240,7 @@ export function AutoConnectingScreen({
             <h1 className="font-display text-lg font-bold">Menghubungkan Database</h1>
           </div>
           <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] leading-relaxed">
-            Mencari dan menghubungkan Google Sheets database PSI DPC Cikupa Anda secara otomatis...
+            Mencari dan menghubungkan langsung ke <strong className="font-medium text-[#111827] dark:text-[#F3F4F6]">{TARGET_SPREADSHEET_TITLE}</strong>...
           </p>
         </div>
         <div className="pt-4 border-t border-[#E4E7EC] dark:border-[#262B35] flex items-center justify-between gap-3 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
@@ -282,7 +312,7 @@ export function SpreadsheetConnectScreen({
   const [search, setSearch] = useState('');
   const [manualInput, setManualInput] = useState(savedSpreadsheetId);
   const [showManualFallback, setShowManualFallback] = useState(false);
-  const [newTitle, setNewTitle] = useState('DATABASE ORGANISASI PSI – DPC KECAMATAN CIKUPA KABUPATEN TANGERANG');
+  const [newTitle, setNewTitle] = useState<string>(TARGET_SPREADSHEET_TITLE);
   const [mode, setMode] = useState<'drive' | 'create'>('drive');
   const prevSearchRef = useRef('');
   const onSearchDriveRef = useRef(onSearchDrive);
@@ -332,10 +362,10 @@ export function SpreadsheetConnectScreen({
       return 'Ditemukan beberapa spreadsheet database PSI DPC Cikupa. Pilih satu untuk dihubungkan — aplikasi akan mengingatnya secara otomatis.';
     }
     if (discovery?.reason === 'no_match') {
-      return 'Pilih spreadsheet database dari Google Drive Anda di bawah ini. Pilihan akan diingat dan dihubungkan otomatis pada login berikutnya.';
+      return `File "${TARGET_SPREADSHEET_TITLE}" belum ditemukan otomatis di akun Google ini. Pilih spreadsheet dari daftar di bawah atau tempel tautan spreadsheet secara langsung.`;
     }
     if (discovery?.reason === 'empty') {
-      return 'Belum ada file Google Sheets di akun Google Drive Anda. Anda dapat membuat database baru langsung dari aplikasi.';
+      return `File "${TARGET_SPREADSHEET_TITLE}" belum ditemukan di Google Drive akun ini. Pastikan login dengan akun Google yang tepat, tempel tautan spreadsheet, atau buat database baru.`;
     }
     return 'Pilih spreadsheet database dari Google Drive Anda tanpa perlu menempelkan tautan.';
   })();
@@ -564,7 +594,7 @@ export function SpreadsheetConnectScreen({
                         >
                           <FileSpreadsheet
                             className={`h-5 w-5 shrink-0 ${
-                              file.isMatch
+                              file.isExactTarget || file.isMatch
                                 ? 'text-[#C81E2B] dark:text-[#F87171]'
                                 : 'text-[#6B7280] dark:text-[#9CA3AF]'
                             }`}
@@ -577,12 +607,17 @@ export function SpreadsheetConnectScreen({
                               {file.name}
                             </p>
                             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF] mt-0.5 truncate tabular-nums">
-                              {file.isMatch && (
+                              {file.isExactTarget ? (
+                                <span className="text-[#C81E2B] dark:text-[#F87171] font-medium">
+                                  Database Utama{typeof file.matchedVillageCount === 'number' && file.matchedVillageCount > 0 ? ` · ${file.matchedVillageCount}/14 wilayah` : ''}
+                                  {' · '}
+                                </span>
+                              ) : file.isMatch ? (
                                 <span className="text-[#C81E2B] dark:text-[#F87171] font-medium">
                                   Cocok{typeof file.matchedVillageCount === 'number' && file.matchedVillageCount > 0 ? ` · ${file.matchedVillageCount}/14 wilayah` : ''}
                                   {' · '}
                                 </span>
-                              )}
+                              ) : null}
                               {isSaved && (
                                 <span className="text-[#111827] dark:text-[#E5E7EB] font-medium">
                                   Terakhir digunakan ·{' '}
@@ -604,37 +639,37 @@ export function SpreadsheetConnectScreen({
                 )}
               </div>
 
-              {error && (
-                <div className="pt-1">
+              <div className="pt-1">
+                {!error && (
                   <button
                     type="button"
                     onClick={() => setShowManualFallback((v) => !v)}
                     className="w-full text-center text-xs font-medium text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-white"
                   >
-                    {showManualFallback ? 'Sembunyikan opsi manual' : 'Tidak bisa memuat daftar? Hubungkan dengan tautan spreadsheet'}
+                    {showManualFallback ? 'Sembunyikan input tautan manual' : 'Atau hubungkan dengan tautan / ID Google Sheets'}
                   </button>
-                  {showManualFallback && (
-                    <form onSubmit={handleManualSubmit} className="mt-2.5 flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        value={manualInput}
-                        onChange={(e) => setManualInput(e.target.value)}
-                        placeholder="Tempel tautan atau ID Google Sheets..."
-                        aria-label="Tautan atau ID Google Sheets"
-                        className={`${inputClass} flex-1`}
-                      />
-                      <button
-                        type="submit"
-                        disabled={!manualInput.trim() || isBusyAny}
-                        className={`${btnPrimary} shrink-0`}
-                      >
-                        {connectingId ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-                        Hubungkan
-                      </button>
-                    </form>
-                  )}
-                </div>
-              )}
+                )}
+                {(showManualFallback || Boolean(error)) && (
+                  <form onSubmit={handleManualSubmit} className="mt-2.5 flex flex-col sm:flex-row gap-2">
+                    <input
+                      type="text"
+                      value={manualInput}
+                      onChange={(e) => setManualInput(e.target.value)}
+                      placeholder="Tempel tautan atau ID Google Sheets..."
+                      aria-label="Tautan atau ID Google Sheets"
+                      className={`${inputClass} flex-1`}
+                    />
+                    <button
+                      type="submit"
+                      disabled={!manualInput.trim() || isBusyAny}
+                      className={`${btnPrimary} shrink-0`}
+                    >
+                      {connectingId ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                      Hubungkan
+                    </button>
+                  </form>
+                )}
+              </div>
             </div>
           )
         ) : (
@@ -692,6 +727,7 @@ export function AppLoginScreen({
   onBackToSpreadsheet,
   onSignOutGoogle,
   onEnterElectionOnly,
+  hasGoogleSession = true,
   customLogoUrl,
 }: {
   spreadsheetInfo: {
@@ -701,6 +737,7 @@ export function AppLoginScreen({
     matchedVillageCount: number;
     anggotaCount: number;
     needsBootstrap: boolean;
+    isAppsScript?: boolean;
   };
   busy: boolean;
   error: string | null;
@@ -709,6 +746,7 @@ export function AppLoginScreen({
   onBackToSpreadsheet: () => void;
   onSignOutGoogle: () => void;
   onEnterElectionOnly?: () => void;
+  hasGoogleSession?: boolean;
   customLogoUrl?: string | null;
 }) {
   const [namaLengkap, setNamaLengkap] = useState('');
@@ -748,7 +786,9 @@ export function AppLoginScreen({
             {spreadsheetInfo.title}
           </p>
           <p className="text-xs text-[#4B5563] dark:text-[#9CA3AF] tabular-nums">
-            {spreadsheetInfo.sheetCount} sheet · {spreadsheetInfo.matchedVillageCount}/14 wilayah · {spreadsheetInfo.anggotaCount} anggota master
+            {spreadsheetInfo.isAppsScript
+              ? 'Koneksi server Google Apps Script · Mode baca saja'
+              : `${spreadsheetInfo.sheetCount} sheet · ${spreadsheetInfo.matchedVillageCount}/14 wilayah · ${spreadsheetInfo.anggotaCount} anggota master`}
           </p>
         </div>
 
@@ -854,15 +894,17 @@ export function AppLoginScreen({
             className="text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-white inline-flex items-center gap-1"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
-            Ganti Spreadsheet
+            {spreadsheetInfo.isAppsScript ? 'Kembali' : 'Ganti Spreadsheet'}
           </button>
-          <button
-            type="button"
-            onClick={onSignOutGoogle}
-            className="text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#B91C1C] dark:hover:text-[#F87171]"
-          >
-            Keluar Google
-          </button>
+          {hasGoogleSession && (
+            <button
+              type="button"
+              onClick={onSignOutGoogle}
+              className="text-[#4B5563] dark:text-[#9CA3AF] hover:text-[#B91C1C] dark:hover:text-[#F87171]"
+            >
+              Keluar Google
+            </button>
+          )}
         </div>
       </div>
     </div>

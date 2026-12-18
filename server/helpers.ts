@@ -10,8 +10,10 @@ import {
   compareJabatan,
   extractSpreadsheetId,
   formatTimestamp,
+  getAppsScriptReadOnlyPermissions,
   getJabatanHierarchyRank,
   getPermissions,
+  isAppsScriptSpreadsheetId,
   maskNik,
   normalizeGender,
   normalizeMemberId,
@@ -53,7 +55,7 @@ import {
   writeRangeRaw,
 } from './sheets.ts';
 import type { CachedSnapshot, ParsedSheetTable, SheetFieldName } from './sheets.ts';
-import { generateUniqueId, getSession } from './security.ts';
+import { generateUniqueId, getSession, isValidAppsScriptUrl } from './security.ts';
 
 export interface AuthedRequest extends Request {
   googleToken?: string;
@@ -90,13 +92,51 @@ export function requireGoogleToken(req: AuthedRequest, res: Response, next: Next
 }
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const rawSid = String(req.headers['x-spreadsheet-id'] ?? '');
+  const sid = extractSpreadsheetId(rawSid);
+
+  if (sid && isAppsScriptSpreadsheetId(sid)) {
+    const hasScript = isValidAppsScriptUrl(process.env.APPS_SCRIPT_URL?.trim() ?? '');
+    const hasEnvAdmin = Boolean(process.env.SUPER_ADMIN_USERNAME?.trim() && process.env.SUPER_ADMIN_PASSWORD?.trim());
+    if (!hasScript || !hasEnvAdmin) {
+      res.status(503).json({
+        error: 'Koneksi Google Apps Script belum aktif pada konfigurasi server.',
+        code: 'APPS_SCRIPT_NOT_CONFIGURED',
+      });
+      return;
+    }
+    const sessionToken = String(req.headers['x-session-token'] ?? '').trim();
+    const session = getSession(sessionToken, sid);
+    if (!session) {
+      res.status(401).json({ error: 'Sesi login aplikasi berakhir. Silakan masuk kembali.', code: 'SESSION_UNAUTHORIZED' });
+      return;
+    }
+    if (
+      req.method !== 'GET' &&
+      req.method !== 'HEAD' &&
+      req.path !== '/auth/logout' &&
+      req.path !== '/sync'
+    ) {
+      res.status(403).json({
+        error: 'Koneksi Google Apps Script bersifat baca saja (read-only). Untuk menambah atau mengubah data, keluar lalu masuk dengan Google Sheets.',
+        code: 'READ_ONLY_APPS_SCRIPT',
+      });
+      return;
+    }
+    req.googleToken = '';
+    req.spreadsheetId = sid;
+    req.sessionToken = sessionToken;
+    req.currentUser = session.user;
+    req.permissions = getAppsScriptReadOnlyPermissions(session.user);
+    next();
+    return;
+  }
+
   const token = extractBearer(req);
   if (!token) {
     res.status(401).json({ error: 'Sesi Google berakhir. Silakan masuk ulang.', code: 'GOOGLE_UNAUTHORIZED' });
     return;
   }
-  const rawSid = String(req.headers['x-spreadsheet-id'] ?? '');
-  const sid = extractSpreadsheetId(rawSid);
   if (!sid) {
     res.status(400).json({ error: 'ID Google Spreadsheet tidak valid atau belum terhubung.', code: 'SPREADSHEET_REQUIRED' });
     return;
