@@ -6,7 +6,7 @@
   "functions": {
     "api/index.js": {
       "maxDuration": 30,
-      "includeFiles": "google-apps-script/**"
+      "includeFiles": "{server-dist,google-apps-script}/**"
     }
   },
   "headers": [
