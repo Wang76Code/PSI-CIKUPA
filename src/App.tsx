@@ -51,6 +51,7 @@ import {
 } from './components/UiPrimitives';
 import type { ConfirmRequest, ToastItem } from './components/UiPrimitives';
 import { PrintPreviewModal } from './components/PrintPreviewModal';
+import { OfflineIndicator } from './components/OfflineIndicator';
 import type { PrintDocumentSpec } from './lib/exporters';
 import { DashboardPage } from './pages/DashboardPage';
 import { AnggotaPage } from './pages/AnggotaPage';
@@ -848,6 +849,7 @@ export default function App() {
         onConfirm={runConfirm}
       />
       <ToastContainer toasts={toasts} onDismiss={(id) => setToasts((prev) => prev.filter((t) => t.id !== id))} />
+      <OfflineIndicator />
     </>
   );
 

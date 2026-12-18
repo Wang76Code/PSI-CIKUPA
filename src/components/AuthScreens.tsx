@@ -20,6 +20,7 @@ import {
 import type { ElectionInviteDoc } from '../shared/electionSchema';
 import { formatElectionScopeBadge } from '../shared/electionSchema';
 import { PsiLogo } from './PsiLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 import { ErrorBanner, btnPrimary, btnSecondary, inputClass, labelClass } from './UiPrimitives';
 
 export interface DriveSpreadsheetCandidate {
@@ -171,10 +172,13 @@ export function SignedOutLanding({
               </div>
             )}
 
-            <div className="pt-4 border-t border-[#E4E7EC] dark:border-[#262B35] space-y-1.5 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-              <p>Layanan yang diakses: Google Drive (melihat daftar spreadsheet untuk menghubungkan database secara otomatis) dan Google Sheets (membaca serta memperbarui data atas izin Anda).</p>
-              <p>Jika Google menampilkan peringatan aplikasi belum diverifikasi, pilih <strong>Lanjutan</strong> lalu lanjutkan ke aplikasi, dan pastikan kedua kotak izin Google Sheets serta Google Drive dicentang.</p>
-              <p>Kredensial tidak disimpan di penyimpanan browser dan setiap perubahan data selalu meminta konfirmasi.</p>
+            <div className="pt-4 border-t border-[#E4E7EC] dark:border-[#262B35] space-y-3 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
+              <PWAInstallButton variant="card" />
+              <div className="space-y-1.5">
+                <p>Layanan yang diakses: Google Drive (melihat daftar spreadsheet untuk menghubungkan database secara otomatis) dan Google Sheets (membaca serta memperbarui data atas izin Anda).</p>
+                <p>Jika Google menampilkan peringatan aplikasi belum diverifikasi, pilih <strong>Lanjutan</strong> lalu lanjutkan ke aplikasi, dan pastikan kedua kotak izin Google Sheets serta Google Drive dicentang.</p>
+                <p>Kredensial tidak disimpan di penyimpanan browser dan setiap perubahan data selalu meminta konfirmasi.</p>
+              </div>
             </div>
           </div>
         </div>

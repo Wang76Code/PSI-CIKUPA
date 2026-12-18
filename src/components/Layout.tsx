@@ -34,6 +34,7 @@ import type { ElectionPermissions, ElectionUserDoc } from '../shared/electionSch
 import { formatElectionScopeBadge } from '../shared/electionSchema';
 import { apiRequest } from '../lib/api';
 import { PsiLogo } from './PsiLogo';
+import { PWAInstallButton } from './PWAInstallButton';
 
 export type RouteKey =
   | 'dashboard'
@@ -359,6 +360,7 @@ export function Layout({
             )}
           </>
         )}
+        <PWAInstallButton variant="sidebar" onAction={() => setMobileOpen(false)} />
       </div>
     </div>
   );
@@ -517,8 +519,9 @@ export function Layout({
             <div className="flex-1" />
           )}
 
-          {/* Right: Sync/Refresh + Theme + Notifications + User */}
+          {/* Right: Install + Sync/Refresh + Theme + Notifications + User */}
           <div className="flex items-center gap-1.5 shrink-0">
+            <PWAInstallButton variant="header" />
             <button
               type="button"
               onClick={onManualSync}
