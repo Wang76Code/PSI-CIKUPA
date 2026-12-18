@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { normalizeRole } from '../src/shared/schema.ts';
 import type { SafeUser } from '../src/shared/schema.ts';
 
 const SCRYPT_KEYLEN = 64;
@@ -20,16 +21,151 @@ interface LoginAttemptState {
   lastAttemptAt: number;
 }
 
+const TOKEN_PREFIX = 'simo1.';
+const MAX_CACHED_SESSIONS = 2000;
+const fallbackSessionKey = crypto.randomBytes(32);
+
+function getSessionSigningKey(): Buffer {
+  const raw = process.env.SESSION_SECRET?.trim();
+  if (raw && raw.length >= 16) {
+    return crypto.createHash('sha256').update(raw, 'utf8').digest();
+  }
+  return fallbackSessionKey;
+}
+
+interface SignedSessionPayload {
+  v: 1;
+  jti: string;
+  sid: string;
+  iat: number;
+  exp: number;
+  u: SafeUser;
+}
+
 const sessions = new Map<string, ServerSession>();
+const revokedTokens = new Map<string, number>();
+const revokedUsers = new Map<string, number>();
 const loginAttempts = new Map<string, LoginAttemptState>();
 
-// Periodic cleanup of expired sessions & stale rate-limit records
+function userRevocationKey(spreadsheetId: string, username: string): string {
+  return `${spreadsheetId}::${username.trim().toLowerCase()}`;
+}
+
+function signSessionPayload(payload: SignedSessionPayload): string {
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const signingInput = `${TOKEN_PREFIX}${encoded}`;
+  const sig = crypto.createHmac('sha256', getSessionSigningKey()).update(signingInput, 'utf8').digest('base64url');
+  return `${signingInput}.${sig}`;
+}
+
+function verifySignedSessionToken(token: string, expectedSpreadsheetId: string): SignedSessionPayload | null {
+  if (!token.startsWith(TOKEN_PREFIX) || token.length > 4096) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [, encoded, sigB64] = parts;
+  if (!encoded || !sigB64) return null;
+
+  let providedSig: Buffer;
+  try {
+    providedSig = Buffer.from(sigB64, 'base64url');
+  } catch {
+    return null;
+  }
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSigningKey())
+    .update(`${TOKEN_PREFIX}${encoded}`, 'utf8')
+    .digest();
+  if (providedSig.length !== expectedSig.length || !crypto.timingSafeEqual(providedSig, expectedSig)) {
+    return null;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object') return null;
+  const p = parsed as Partial<SignedSessionPayload>;
+  const now = Date.now();
+  if (
+    p.v !== 1 ||
+    typeof p.jti !== 'string' ||
+    p.jti.length < 8 ||
+    p.sid !== expectedSpreadsheetId ||
+    typeof p.iat !== 'number' ||
+    typeof p.exp !== 'number' ||
+    p.exp <= now ||
+    p.iat > now + 60_000 ||
+    !p.u ||
+    typeof p.u !== 'object'
+  ) {
+    return null;
+  }
+
+  const u = p.u as Partial<SafeUser>;
+  if (typeof u.username !== 'string' || !u.username.trim()) return null;
+  if (typeof u.statusAkun === 'string' && u.statusAkun.toLowerCase() !== 'aktif') return null;
+  if (revokedTokens.has(p.jti)) return null;
+  const revokedAt = revokedUsers.get(userRevocationKey(p.sid, u.username));
+  if (revokedAt !== undefined && p.iat < revokedAt) return null;
+
+  return {
+    v: 1,
+    jti: p.jti,
+    sid: p.sid,
+    iat: p.iat,
+    exp: p.exp,
+    u: {
+      idUser: String(u.idUser ?? ''),
+      namaLengkap: String(u.namaLengkap ?? u.username),
+      username: u.username,
+      role: normalizeRole(String(u.role ?? '')),
+      tingkatAkses: String(u.tingkatAkses ?? 'DPC'),
+      wilayahAkses: String(u.wilayahAkses ?? 'SEMUA'),
+      statusAkun: String(u.statusAkun ?? 'Aktif'),
+      terakhirLogin: String(u.terakhirLogin ?? ''),
+      dibuatPada: String(u.dibuatPada ?? ''),
+    },
+  };
+}
+
+function extractJtiAndExp(token: string): { jti: string; exp: number } | null {
+  if (!token.startsWith(TOKEN_PREFIX)) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { jti?: unknown; exp?: unknown };
+    if (typeof parsed.jti === 'string' && typeof parsed.exp === 'number') {
+      return { jti: parsed.jti, exp: parsed.exp };
+    }
+  } catch {
+    // ignore malformed token
+  }
+  return null;
+}
+
+function cacheSession(session: ServerSession): void {
+  if (sessions.size >= MAX_CACHED_SESSIONS) {
+    const oldestKey = sessions.keys().next().value;
+    if (oldestKey !== undefined) sessions.delete(oldestKey);
+  }
+  sessions.set(session.token, session);
+}
+
+// Periodic cleanup of expired sessions, revocations, & stale rate-limit records
 setInterval(() => {
   const now = Date.now();
   for (const [token, session] of sessions.entries()) {
     if (now - session.lastActiveAt > SESSION_TTL_MS) {
       sessions.delete(token);
     }
+  }
+  for (const [jti, exp] of revokedTokens.entries()) {
+    if (exp <= now) revokedTokens.delete(jti);
+  }
+  for (const [key, revokedAt] of revokedUsers.entries()) {
+    if (now - revokedAt > SESSION_TTL_MS * 2) revokedUsers.delete(key);
   }
   for (const [key, state] of loginAttempts.entries()) {
     if (now - state.lastAttemptAt > LOCKOUT_MS * 2 && state.lockedUntil < now) {
@@ -111,37 +247,77 @@ export function timingSafeStringEqual(a: string, b: string): boolean {
 }
 
 export function createSession(spreadsheetId: string, user: SafeUser): ServerSession {
-  const token = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
+  const safeUser: SafeUser = {
+    idUser: user.idUser,
+    namaLengkap: user.namaLengkap,
+    username: user.username,
+    role: normalizeRole(user.role),
+    tingkatAkses: user.tingkatAkses,
+    wilayahAkses: user.wilayahAkses,
+    statusAkun: user.statusAkun,
+    terakhirLogin: user.terakhirLogin,
+    dibuatPada: user.dibuatPada,
+  };
+  const token = signSessionPayload({
+    v: 1,
+    jti: crypto.randomBytes(16).toString('base64url'),
+    sid: spreadsheetId,
+    iat: now,
+    exp: now + SESSION_TTL_MS,
+    u: safeUser,
+  });
   const session: ServerSession = {
     token,
     spreadsheetId,
-    user: { ...user },
+    user: safeUser,
     createdAt: now,
     lastActiveAt: now,
   };
-  sessions.set(token, session);
+  cacheSession(session);
   return session;
 }
 
 export function getSession(token: string | undefined, spreadsheetId: string | undefined): ServerSession | null {
   if (!token || !spreadsheetId) return null;
-  const session = sessions.get(token);
-  if (!session) return null;
   const now = Date.now();
-  if (now - session.lastActiveAt > SESSION_TTL_MS) {
-    sessions.delete(token);
-    return null;
+  const session = sessions.get(token);
+  if (session) {
+    if (now - session.lastActiveAt > SESSION_TTL_MS) {
+      sessions.delete(token);
+      return null;
+    }
+    if (session.spreadsheetId !== spreadsheetId) {
+      return null;
+    }
+    session.lastActiveAt = now;
+    return session;
   }
-  if (session.spreadsheetId !== spreadsheetId) {
-    return null;
-  }
-  session.lastActiveAt = now;
-  return session;
+
+  const verified = verifySignedSessionToken(token, spreadsheetId);
+  if (!verified) return null;
+  const rehydrated: ServerSession = {
+    token,
+    spreadsheetId: verified.sid,
+    user: verified.u,
+    createdAt: verified.iat,
+    lastActiveAt: now,
+  };
+  cacheSession(rehydrated);
+  return rehydrated;
 }
 
 export function destroySession(token: string | undefined): void {
-  if (token) sessions.delete(token);
+  if (!token) return;
+  sessions.delete(token);
+  const meta = extractJtiAndExp(token);
+  if (meta) {
+    if (revokedTokens.size >= MAX_CACHED_SESSIONS * 2) {
+      const oldest = revokedTokens.keys().next().value;
+      if (oldest !== undefined) revokedTokens.delete(oldest);
+    }
+    revokedTokens.set(meta.jti, Math.max(meta.exp, Date.now() + 60_000));
+  }
 }
 
 export function destroyUserSessions(spreadsheetId: string, username: string, exceptToken?: string): void {
@@ -155,6 +331,7 @@ export function destroyUserSessions(spreadsheetId: string, username: string, exc
       sessions.delete(token);
     }
   }
+  revokedUsers.set(userRevocationKey(spreadsheetId, username), Date.now());
 }
 
 export function updateSessionUser(spreadsheetId: string, user: SafeUser): void {

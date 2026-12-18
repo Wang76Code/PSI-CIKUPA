@@ -123,7 +123,7 @@ export function formatFirebaseAuthError(err: unknown): string {
     case 'auth/cancelled-popup-request':
       return 'Permintaan login sebelumnya dibatalkan. Tunggu sebentar lalu klik tombol login sekali saja.';
     case 'auth/unauthorized-domain':
-      return `Domain halaman ini belum diizinkan untuk login Google (${window.location.hostname}). Buka aplikasi melalui tautan pratinjau/resmi yang terdaftar.`;
+      return `Domain ${window.location.hostname} belum didaftarkan untuk login Google. Tambahkan "${window.location.hostname}" pada Firebase Console (${FIREBASE_PROJECT_ID || 'proyek Anda'}) → Authentication → Settings → Authorized domains, lalu coba lagi.`;
     case 'auth/network-request-failed':
       return 'Koneksi internet terputus saat menghubungi Google. Periksa jaringan Anda lalu coba lagi.';
     case 'auth/web-storage-unsupported':
