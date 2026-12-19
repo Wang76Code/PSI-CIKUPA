@@ -24,7 +24,32 @@ export const config = {
 export default async function handler(req, res) {
   try {
     const mod = await loadHandler();
-    mod.default(req, res);
+    await new Promise((resolve, reject) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      res.once('finish', done);
+      res.once('close', done);
+      try {
+        const result = mod.default(req, res);
+        if (result && typeof result.then === 'function') {
+          result.catch((err) => {
+            if (!settled) {
+              settled = true;
+              reject(err);
+            }
+          });
+        }
+      } catch (err) {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      }
+    });
   } catch (err) {
     console.error('Failed to load API handler:', err);
     if (!res.headersSent) {

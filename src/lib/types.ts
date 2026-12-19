@@ -18,4 +18,5 @@ export interface PageSharedProps {
   electionPermissions?: ElectionPermissions;
   sheetsConnected?: boolean;
   onConnectSheets?: () => void;
+  onReauthDrive?: () => Promise<boolean>;
 }

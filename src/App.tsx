@@ -570,6 +570,18 @@ export default function App() {
     }
   };
 
+  const handleReauthDriveInPlace = useCallback(async (): Promise<boolean> => {
+    try {
+      const res = await googleSignIn({ forceConsent: true });
+      setGoogleUser(res.user);
+      setScopeIssue('none');
+      return true;
+    } catch (err) {
+      notify('error', formatFirebaseAuthError(err));
+      return false;
+    }
+  }, [notify]);
+
   const handleOpenAppsScriptLogin = () => {
     autoConnectSeqRef.current++;
     appsScriptActiveRef.current = true;
@@ -590,6 +602,42 @@ export default function App() {
       isAppsScript: true,
     });
     setNeedsAuth(false);
+  };
+
+  const handleDirectAppsScriptLogin = async (username: string, password: string) => {
+    setLoginBusy(true);
+    setLoginError(null);
+    setAuthNotice(null);
+    try {
+      const res = await apiRequest<{
+        sessionToken: string;
+        user: SafeUser;
+        permissions: UserPermissions;
+        spreadsheet: SpreadsheetInfo;
+      }>('/auth/login', {
+        method: 'POST',
+        body: { spreadsheetId: APPS_SCRIPT_SPREADSHEET_ID, username, password },
+        skipAuthRedirect: true,
+      });
+      autoConnectSeqRef.current++;
+      appsScriptActiveRef.current = true;
+      writeAuthMode(null);
+      setElectionOnlyMode(false);
+      setAutoConnecting(false);
+      setConnectError(null);
+      setActiveSpreadsheetId(res.spreadsheet.spreadsheetId);
+      setSpreadsheetInfo(res.spreadsheet);
+      setSessionToken(res.sessionToken);
+      setAppUser(res.user);
+      setPermissions(res.permissions);
+      setSyncedAt(formatTimestamp());
+      setActiveRoute('dashboard');
+      setNeedsAuth(false);
+    } catch (err) {
+      setLoginError(err instanceof Error ? err.message : 'Login gagal.');
+    } finally {
+      setLoginBusy(false);
+    }
   };
 
   const handleSignInElectionOnly = async () => {
@@ -861,6 +909,42 @@ export default function App() {
     }
   };
 
+  const handleRegister = async (namaLengkap: string, username: string, password: string) => {
+    if (!spreadsheetInfo) return;
+    setLoginBusy(true);
+    setLoginError(null);
+    try {
+      const res = await apiRequest<{
+        sessionToken: string;
+        user: SafeUser;
+        permissions: UserPermissions;
+      }>('/auth/register', {
+        method: 'POST',
+        body: { spreadsheetId: spreadsheetInfo.spreadsheetId, namaLengkap, username, password },
+        skipAuthRedirect: true,
+      });
+      setSessionToken(res.sessionToken);
+      setAppUser(res.user);
+      setPermissions(res.permissions);
+      setElectionOnlyMode(false);
+      setSyncedAt(formatTimestamp());
+      setActiveRoute('dashboard');
+      notify('success', `Pendaftaran berhasil! Selamat datang, ${res.user.namaLengkap} (Viewer).`);
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 'GOOGLE_UNAUTHORIZED' || err.code === 'SHEETS_SCOPE_MISSING')) {
+        if (err.code === 'SHEETS_SCOPE_MISSING') setSpreadsheetInfo(null);
+        applyGoogleConnectError(err, 'Pendaftaran gagal.');
+      } else if (err instanceof ApiError && err.code === 'USERS_EMPTY') {
+        setSpreadsheetInfo((prev) => (prev ? { ...prev, needsBootstrap: true } : prev));
+        setLoginError(null);
+      } else {
+        setLoginError(err instanceof Error ? err.message : 'Pendaftaran gagal.');
+      }
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
   const handleAppLogout = async () => {
     const wasAppsScript = Boolean(spreadsheetInfo && isAppsScriptSpreadsheetId(spreadsheetInfo.spreadsheetId));
     await apiRequest('/auth/logout', { method: 'POST', skipAuthRedirect: true }).catch(() => {});
@@ -971,6 +1055,9 @@ export default function App() {
           onSignInElectionOnly={() => void handleSignInElectionOnly()}
           isSigningInElection={isSigningInElection}
           appsScriptStatus={appsScriptStatus}
+          onDirectLogin={(u, p) => void handleDirectAppsScriptLogin(u, p)}
+          directLoginBusy={loginBusy}
+          directLoginError={loginError}
           onOpenAppsScriptLogin={handleOpenAppsScriptLogin}
           notice={authNotice}
           customLogoUrl={customLogoUrl}
@@ -1057,11 +1144,14 @@ export default function App() {
             error={loginError}
             onLogin={handleAppLogin}
             onBootstrap={handleBootstrap}
+            onRegister={handleRegister}
             onBackToSpreadsheet={handleOpenSpreadsheetPicker}
             onSignOutGoogle={() => void handleSignOutGoogle()}
             onEnterElectionOnly={canShortcutToElection ? handleEnterElectionOnly : undefined}
             hasGoogleSession={Boolean(googleUser && getGoogleAccessToken())}
+            googleEmail={googleUser?.email || ''}
             customLogoUrl={customLogoUrl}
+            onClearError={() => setLoginError(null)}
           />
           {overlays}
         </>
@@ -1100,6 +1190,7 @@ export default function App() {
     electionPermissions,
     sheetsConnected: isSheetsConnected,
     onConnectSheets: handleConnectSheetsFromElection,
+    onReauthDrive: handleReauthDriveInPlace,
   };
 
   const showHybridActivationBanner =

@@ -32,6 +32,7 @@ import {
   appendActivityLog,
   appendRowsRaw,
   buildAlignedRow,
+  columnIndexToLetter,
   createNewDatabaseSpreadsheet,
   deleteSheetRow,
   discoverDatabaseSpreadsheets,
@@ -43,10 +44,12 @@ import {
   invalidateCache,
   loadSnapshot,
   parseSheetFromSnapshot,
+  quoteSheetName,
   requireIdAnggotaColumn,
   updateMappedRowPreservingFormulas,
   withSpreadsheetLock,
   writeAlignedRowsSafely,
+  writeRangeRaw,
 } from './sheets.ts';
 import type { SheetFieldName, SpreadsheetDiscoveryResult } from './sheets.ts';
 import {
@@ -55,6 +58,7 @@ import {
   createSession,
   destroySession,
   destroyUserSessions,
+  generateUniqueId,
   hashPassword,
   isRecognizedPasswordHash,
   isValidAppsScriptUrl,
@@ -65,6 +69,7 @@ import {
 import {
   cascadeMemberIdRename,
   computeWilayahStats,
+  fetchGoogleTokenEmail,
   getClientIp,
   handleError,
   maskAnggotaForUser,
@@ -380,6 +385,147 @@ export function createApiRouter(): Router {
     }
   });
 
+  // Self-registration (Sign Up) for users who already have Google Sheets access.
+  // Strictly assigns least-privilege VIEWER role and binds the verified Google account email.
+  router.post('/auth/register', requireGoogleToken, async (req: AuthedRequest, res) => {
+    try {
+      const parsed = bootstrapSchema.parse(req.body);
+      const sid = extractSpreadsheetId(parsed.spreadsheetId);
+      if (!sid) {
+        res.status(400).json({ error: 'ID Spreadsheet tidak valid.' });
+        return;
+      }
+      if (isAppsScriptSpreadsheetId(sid)) {
+        res.status(403).json({ error: 'Koneksi Google Apps Script bersifat baca saja dan tidak mendukung pendaftaran akun baru.' });
+        return;
+      }
+
+      const verifiedEmail = await fetchGoogleTokenEmail(req.googleToken!);
+      if (!verifiedEmail) {
+        res.status(403).json({
+          error: 'Email Google tidak dapat diverifikasi. Silakan masuk ulang dengan Google lalu coba kembali.',
+          code: 'EMAIL_UNVERIFIED',
+        });
+        return;
+      }
+
+      const result = await withSpreadsheetLock(sid, async () => {
+        const snapshot = await loadSnapshot(sid, req.googleToken!, true);
+        const existingUsers = parseUsers(snapshot);
+        if (existingUsers.length === 0) {
+          throw Object.assign(
+            new Error('Akun Super Admin awal belum dibuat pada spreadsheet ini.'),
+            { statusCode: 409, code: 'USERS_EMPTY' },
+          );
+        }
+        if (existingUsers.some((u) => u.user.username.toLowerCase() === parsed.username.toLowerCase())) {
+          throw Object.assign(
+            new Error('Username sudah digunakan. Silakan pilih username lain.'),
+            { statusCode: 409 },
+          );
+        }
+        const emailOwner = existingUsers.find(
+          (u) => (u.user.email || '').trim().toLowerCase() === verifiedEmail,
+        );
+        if (emailOwner) {
+          throw Object.assign(
+            new Error(`Email Google ${verifiedEmail} sudah terdaftar pada akun @${emailOwner.user.username}. Silakan masuk melalui tab Masuk.`),
+            { statusCode: 409 },
+          );
+        }
+
+        const now = formatTimestamp();
+        const idUser = generateUniqueId('USR');
+        const passwordHash = await hashPassword(parsed.password);
+        let usersTable = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
+
+        try {
+          if (usersTable.headers.length > 0 && findColumnIndex(usersTable.normalizedHeaders, 'email') < 0) {
+            const nextIdx = usersTable.headers.length;
+            const colLetter = columnIndexToLetter(nextIdx);
+            const headerLabel = 'Email Disetujui';
+            await writeRangeRaw(
+              sid,
+              req.googleToken!,
+              `${quoteSheetName(usersTable.sheetName)}!${colLetter}${usersTable.headerRow}`,
+              [[headerLabel]],
+            );
+            usersTable = {
+              ...usersTable,
+              headers: [...usersTable.headers, headerLabel],
+              normalizedHeaders: [...usersTable.normalizedHeaders, 'EMAILDISETUJUI'],
+            };
+          }
+
+          const headers = usersTable.headers.length ? usersTable.headers : [...SHEET_HEADERS[CORE_SHEETS.USERS]];
+          const row = buildAlignedRow(headers, {
+            idUser,
+            namaLengkap: parsed.namaLengkap,
+            username: parsed.username,
+            passwordHash,
+            role: 'VIEWER',
+            tingkatAkses: 'DPC',
+            wilayahAkses: 'SEMUA',
+            statusAkun: 'Aktif',
+            terakhirLogin: now,
+            dibuatPada: now,
+            email: verifiedEmail,
+          });
+          await appendRowsRaw(sid, req.googleToken!, usersTable.sheetName, [row], usersTable.headerRow);
+        } catch (err) {
+          if (err instanceof SheetsApiError && err.status === 403 && err.code !== 'SHEETS_SCOPE_MISSING') {
+            throw Object.assign(
+              new Error(
+                `Akun Google Anda (${verifiedEmail}) hanya memiliki akses Viewer (baca saja) pada spreadsheet ini sehingga belum bisa menyimpan pendaftaran otomatis. Minta Super Admin membagikan file sebagai Editor atau menambahkan akun Anda di menu Pengguna.`,
+              ),
+              { statusCode: 403, code: 'SHEET_READ_ONLY' },
+            );
+          }
+          throw err;
+        }
+
+        await appendActivityLog(
+          sid,
+          req.googleToken!,
+          parsed.username,
+          'REGISTER',
+          'USERS',
+          `Pendaftaran mandiri akun @${parsed.username} (VIEWER, email: ${verifiedEmail}).`,
+        );
+        invalidateCache(sid);
+
+        const safeUser: SafeUser = {
+          idUser,
+          namaLengkap: parsed.namaLengkap,
+          username: parsed.username,
+          role: 'VIEWER',
+          tingkatAkses: 'DPC',
+          wilayahAkses: 'SEMUA',
+          statusAkun: 'Aktif',
+          terakhirLogin: now,
+          dibuatPada: now,
+          email: verifiedEmail,
+        };
+        const session = createSession(sid, safeUser);
+        return { session, user: safeUser };
+      });
+
+      res.status(201).json({
+        sessionToken: result.session.token,
+        user: result.user,
+        permissions: getPermissions(result.user),
+      });
+    } catch (err) {
+      if (err instanceof Error && 'statusCode' in err) {
+        const sc = Number((err as Error & { statusCode: number }).statusCode);
+        const code = 'code' in err ? String((err as Error & { code?: unknown }).code ?? '') : undefined;
+        res.status(sc).json({ error: err.message, ...(code ? { code } : {}) });
+        return;
+      }
+      handleError(res, err);
+    }
+  });
+
   function requireGoogleTokenUnlessAppsScript(req: AuthedRequest, res: Response, next: NextFunction): void {
     const rawSid = typeof req.body?.spreadsheetId === 'string' ? req.body.spreadsheetId : '';
     const sid = extractSpreadsheetId(rawSid);
@@ -525,6 +671,27 @@ export function createApiRouter(): Router {
       if (found.user.statusAkun.toLowerCase() !== 'aktif') {
         res.status(403).json({ error: 'Akun Anda sedang dinonaktifkan. Hubungi Super Admin.' });
         return;
+      }
+
+      const requiredEmail = (found.user.email || '').trim().toLowerCase();
+      if (requiredEmail) {
+        const googleEmail = await fetchGoogleTokenEmail(req.googleToken!);
+        if (!googleEmail || googleEmail !== requiredEmail) {
+          recordFailedLogin(ip, parsed.username);
+          await appendActivityLog(
+            sid,
+            req.googleToken!,
+            parsed.username,
+            'LOGIN_GAGAL',
+            'AUTH',
+            `Email Google (${googleEmail || 'tidak terverifikasi'}) tidak cocok dengan Email Disetujui.`,
+          );
+          res.status(403).json({
+            error: `Akses ditolak. Akun @${found.user.username} hanya disetujui untuk masuk menggunakan email ${requiredEmail} (email Google saat ini: ${googleEmail || 'tidak terverifikasi'}).`,
+            code: 'EMAIL_NOT_APPROVED',
+          });
+          return;
+        }
       }
 
       clearFailedLogins(ip, parsed.username);
@@ -820,6 +987,7 @@ export function createApiRouter(): Router {
         .map((p) => maskPengurusForUser(p, perms));
 
       const rapat = parseRapatList(snapshot)
+        .filter((r) => perms.isAllRegions || r.desaKelurahan === 'SEMUA' || canAccessVillage(user, r.desaKelurahan))
         .filter((r) => [r.judulRapat, r.tempat, r.agenda, r.jenisRapat].some((v) => v.toLowerCase().includes(q)))
         .slice(0, 5);
 
@@ -887,7 +1055,11 @@ export function createApiRouter(): Router {
       const today = new Date().toISOString().slice(0, 10);
       const in7 = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
       const upcoming = parseRapatList(snapshot).filter(
-        (r) => r.statusRapat === 'Terjadwal' && r.tanggal >= today && r.tanggal <= in7,
+        (r) =>
+          (perms.isAllRegions || r.desaKelurahan === 'SEMUA' || canAccessVillage(user, r.desaKelurahan)) &&
+          r.statusRapat === 'Terjadwal' &&
+          r.tanggal >= today &&
+          r.tanggal <= in7,
       );
       for (const r of upcoming.slice(0, 3)) {
         items.push({
@@ -1769,6 +1941,9 @@ export function createApiRouter(): Router {
         }
         if (tingkat === 'DPRt' && !canAccessVillage(req.currentUser!, existing.desaKelurahan)) {
           throw Object.assign(new Error('Tidak berwenang mengubah pengurus wilayah lain.'), { statusCode: 403 });
+        }
+        if (tingkat === 'DPRt' && desa && !canAccessVillage(req.currentUser!, desa)) {
+          throw Object.assign(new Error('Tidak berwenang memindahkan pengurus ke wilayah lain.'), { statusCode: 403 });
         }
         if (body.expectedVersion && existing.version && body.expectedVersion !== existing.version) {
           throw Object.assign(new Error('Konflik edit: data pengurus telah berubah. Muat ulang terlebih dahulu.'), { statusCode: 409, code: 'VERSION_CONFLICT' });

@@ -91,6 +91,29 @@ export function requireGoogleToken(req: AuthedRequest, res: Response, next: Next
   next();
 }
 
+export async function fetchGoogleTokenEmail(accessToken: string): Promise<string | null> {
+  if (!accessToken) return null;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { email?: unknown; email_verified?: unknown };
+    if (typeof data.email !== 'string') return null;
+    const email = data.email.trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
+    if (data.email_verified === false) return null;
+    return email;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
   const rawSid = String(req.headers['x-spreadsheet-id'] ?? '');
   const sid = extractSpreadsheetId(rawSid);
@@ -196,6 +219,7 @@ export function parseUsers(snapshot: CachedSnapshot): Array<{
           statusAkun: getField(r.record, 'statusAkun') || 'Aktif',
           terakhirLogin: getField(r.record, 'terakhirLogin'),
           dibuatPada: getField(r.record, 'dibuatPada'),
+          email: getField(r.record, 'email').trim().toLowerCase(),
           version: r.version,
         } satisfies SafeUser,
       };

@@ -4,6 +4,7 @@ import type { Router } from 'express';
 import { z } from 'zod';
 import {
   CORE_SHEETS,
+  OFFICIAL_VILLAGES,
   ROLES,
   SHEET_HEADERS,
   SUPPORTING_SHEETS,
@@ -13,7 +14,7 @@ import {
   normalizeVillageName,
   toIsoDate,
 } from '../src/shared/schema.ts';
-import type { JabatanRecord, SafeUser } from '../src/shared/schema.ts';
+import type { JabatanRecord, SafeUser, UserRole } from '../src/shared/schema.ts';
 import {
   appendActivityLog,
   appendRowsRaw,
@@ -29,15 +30,18 @@ import {
   findSheetExact,
   getColumnFormulas,
   invalidateCache,
+  listSpreadsheetDrivePermissions,
   loadSnapshot,
   migrateLegacyData,
   parseSheetFromSnapshot,
   quoteSheetName,
   syncMissingMemberIds,
+  syncSpreadsheetDriveShare,
   updateMappedRowPreservingFormulas,
   withSpreadsheetLock,
   writeRangeRaw,
 } from './sheets.ts';
+import type { DriveShareResult } from './sheets.ts';
 import { destroyUserSessions, generateUniqueId, hashPassword, updateSessionUser } from './security.ts';
 import {
   computeWilayahStats,
@@ -380,32 +384,46 @@ export function registerAdminRoutes(router: Router): void {
         keterangan: z.string().trim().max(240).optional().default(''),
       });
       const body = schema.parse(req.body);
+      const newKode = body.kodeDesa.toUpperCase();
+      const newNama = body.desaKelurahan.toUpperCase();
       await withSpreadsheetLock(req.spreadsheetId!, async () => {
         await ensureSheetWithHeaders(req.spreadsheetId!, req.googleToken!, CORE_SHEETS.DESA_KELURAHAN, SHEET_HEADERS[CORE_SHEETS.DESA_KELURAHAN]);
         const snapshot = await loadSnapshot(req.spreadsheetId!, req.googleToken!, true);
         const list = parseWilayahList(snapshot);
         const existing = list.find((w) => w.kodeDesa.toUpperCase() === kodeParam);
+        const dup = list.some(
+          (w) =>
+            (!existing || w.kodeDesa.toUpperCase() !== kodeParam) &&
+            (w.kodeDesa.toUpperCase() === newKode || w.desaKelurahan.toUpperCase() === newNama),
+        );
+        if (dup) {
+          throw Object.assign(new Error('Kode atau nama desa sudah digunakan wilayah lain.'), { statusCode: 409 });
+        }
         const table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.DESA_KELURAHAN);
         if (!existing || !existing.rowNumber) {
           const headers = table.headers.length ? table.headers : [...SHEET_HEADERS[CORE_SHEETS.DESA_KELURAHAN]];
           await appendRowsRaw(req.spreadsheetId!, req.googleToken!, table.sheetName, [
-            buildAlignedRow(headers, { ...body, kodeDesa: body.kodeDesa.toUpperCase(), desaKelurahan: body.desaKelurahan.toUpperCase() }),
+            buildAlignedRow(headers, { ...body, kodeDesa: newKode, desaKelurahan: newNama }),
           ], table.headerRow);
         } else {
           await updateMappedRowPreservingFormulas(req.spreadsheetId!, req.googleToken!, table, existing.rowNumber, {
-            kodeDesa: body.kodeDesa.toUpperCase(),
-            desaKelurahan: body.desaKelurahan.toUpperCase(),
+            kodeDesa: newKode,
+            desaKelurahan: newNama,
             kecamatan: body.kecamatan,
             kabupaten: body.kabupaten,
             status: body.status,
             keterangan: body.keterangan,
           });
         }
-        await appendActivityLog(req.spreadsheetId!, req.googleToken!, req.currentUser!.username, 'UBAH', 'DESA_KELURAHAN', `Memperbarui wilayah ${body.desaKelurahan}.`);
+        await appendActivityLog(req.spreadsheetId!, req.googleToken!, req.currentUser!.username, 'UBAH', 'DESA_KELURAHAN', `Memperbarui wilayah ${newNama}.`);
         invalidateCache(req.spreadsheetId!);
       });
       res.json({ ok: true });
     } catch (err) {
+      if (err instanceof Error && 'statusCode' in err) {
+        res.status(Number((err as Error & { statusCode: number }).statusCode)).json({ error: err.message });
+        return;
+      }
       handleError(res, err);
     }
   });
@@ -551,6 +569,9 @@ export function registerAdminRoutes(router: Router): void {
         const snapshot = await loadSnapshot(req.spreadsheetId!, req.googleToken!, true);
         const existing = parseRapatList(snapshot).find((r) => r.idRapat.toUpperCase() === id);
         if (!existing || !existing.rowNumber) throw Object.assign(new Error('Data rapat tidak ditemukan.'), { statusCode: 404 });
+        if (!req.permissions!.isAllRegions && existing.desaKelurahan !== req.permissions!.allowedVillage) {
+          throw Object.assign(new Error('Tidak berwenang menghapus rapat wilayah lain atau tingkat DPC.'), { statusCode: 403 });
+        }
         const meta = findSheetExact(snapshot.meta, CORE_SHEETS.RAPAT)!;
         await deleteSheetRow(req.spreadsheetId!, req.googleToken!, meta.sheetId, existing.rowNumber);
         await appendActivityLog(req.spreadsheetId!, req.googleToken!, req.currentUser!.username, 'HAPUS', 'RAPAT', `Menghapus rapat ${existing.idRapat} – ${existing.judulRapat}.`);
@@ -855,6 +876,70 @@ export function registerAdminRoutes(router: Router): void {
     }
   });
 
+  const VALID_VILLAGE_NAMES = new Set(OFFICIAL_VILLAGES.map((v) => v.nama));
+
+  const resolveUserWilayahAkses = (role: UserRole, raw: string): string => {
+    if (role === 'SUPER ADMIN' || role === 'ADMIN DPC') {
+      return 'SEMUA';
+    }
+    const normalized = normalizeVillageName(raw);
+    const isAllKeyword = !normalized || normalized === 'SEMUA' || normalized === 'ALL' || normalized === 'KECAMATAN CIKUPA';
+    if (role === 'ADMIN DPRt') {
+      if (isAllKeyword || !VALID_VILLAGE_NAMES.has(normalized)) {
+        throw Object.assign(
+          new Error('Admin DPRt wajib memiliki batas wilayah satu desa/kelurahan resmi Kecamatan Cikupa.'),
+          { statusCode: 400 },
+        );
+      }
+      return normalized;
+    }
+    if (isAllKeyword) {
+      return 'SEMUA';
+    }
+    if (!VALID_VILLAGE_NAMES.has(normalized)) {
+      throw Object.assign(
+        new Error('Wilayah akses harus berupa SEMUA atau salah satu desa/kelurahan resmi Kecamatan Cikupa.'),
+        { statusCode: 400 },
+      );
+    }
+    return normalized;
+  };
+
+  const normalizeApprovedEmail = (raw: string): string => {
+    const email = String(raw ?? '').trim().toLowerCase();
+    if (!email) return '';
+    if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw Object.assign(
+        new Error('Format Email Disetujui tidak valid.'),
+        { statusCode: 400 },
+      );
+    }
+    return email;
+  };
+
+  const ensureUsersEmailHeader = async (
+    spreadsheetId: string,
+    accessToken: string,
+    table: ReturnType<typeof parseSheetFromSnapshot>,
+  ) => {
+    const existingIdx = findColumnIndex(table.normalizedHeaders, 'email');
+    if (existingIdx >= 0) return table;
+    const nextIdx = table.headers.length;
+    const colLetter = columnIndexToLetter(nextIdx);
+    const headerLabel = 'Email Disetujui';
+    await writeRangeRaw(
+      spreadsheetId,
+      accessToken,
+      `${quoteSheetName(table.sheetName)}!${colLetter}${table.headerRow}`,
+      [[headerLabel]],
+    );
+    return {
+      ...table,
+      headers: [...table.headers, headerLabel],
+      normalizedHeaders: [...table.normalizedHeaders, 'EMAILDISETUJUI'],
+    };
+  };
+
   router.post('/users', requireAuth, async (req: AuthedRequest, res) => {
     try {
       if (!req.permissions!.canManageUsers) {
@@ -868,10 +953,12 @@ export function registerAdminRoutes(router: Router): void {
         role: z.enum(ROLES),
         wilayahAkses: z.string().trim().max(80).default('SEMUA'),
         statusAkun: z.enum(['Aktif', 'Nonaktif']).default('Aktif'),
+        email: z.string().trim().max(160).optional().default(''),
       });
       const body = schema.parse(req.body);
       const role = normalizeRole(body.role);
-      const wilayah = role === 'SUPER ADMIN' || role === 'ADMIN DPC' ? 'SEMUA' : normalizeVillageName(body.wilayahAkses) || 'SEMUA';
+      const wilayah = resolveUserWilayahAkses(role, body.wilayahAkses);
+      const approvedEmail = normalizeApprovedEmail(body.email);
 
       const created = await withSpreadsheetLock(req.spreadsheetId!, async () => {
         await ensureSheetWithHeaders(req.spreadsheetId!, req.googleToken!, CORE_SHEETS.USERS, SHEET_HEADERS[CORE_SHEETS.USERS]);
@@ -880,10 +967,16 @@ export function registerAdminRoutes(router: Router): void {
         if (list.some((u) => u.user.username.toLowerCase() === body.username.toLowerCase())) {
           throw Object.assign(new Error('Username sudah digunakan.'), { statusCode: 409 });
         }
+        if (approvedEmail && list.some((u) => (u.user.email || '').toLowerCase() === approvedEmail)) {
+          throw Object.assign(new Error('Email Disetujui sudah dipakai oleh akun pengguna lain.'), { statusCode: 409 });
+        }
         const idUser = generateUniqueId('USR');
         const passwordHash = await hashPassword(body.password);
         const now = formatTimestamp();
-        const table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
+        let table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
+        if (approvedEmail && table.headers.length > 0) {
+          table = await ensureUsersEmailHeader(req.spreadsheetId!, req.googleToken!, table);
+        }
         const headers = table.headers.length ? table.headers : [...SHEET_HEADERS[CORE_SHEETS.USERS]];
         await appendRowsRaw(req.spreadsheetId!, req.googleToken!, table.sheetName, [
           buildAlignedRow(headers, {
@@ -897,23 +990,43 @@ export function registerAdminRoutes(router: Router): void {
             statusAkun: body.statusAkun,
             terakhirLogin: '',
             dibuatPada: now,
+            email: approvedEmail,
           }),
         ], table.headerRow);
-        await appendActivityLog(req.spreadsheetId!, req.googleToken!, req.currentUser!.username, 'TAMBAH', 'USERS', `Membuat pengguna ${body.username} (${role}, ${wilayah}).`);
+        let driveShare: DriveShareResult | undefined;
+        if (approvedEmail && body.statusAkun === 'Aktif') {
+          driveShare = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+            email: approvedEmail,
+            appRole: role,
+            action: 'grant',
+          });
+        }
+        await appendActivityLog(
+          req.spreadsheetId!,
+          req.googleToken!,
+          req.currentUser!.username,
+          'TAMBAH',
+          'USERS',
+          `Membuat pengguna ${body.username} (${role}, ${wilayah}${approvedEmail ? `, email: ${approvedEmail}` : ''}${driveShare ? ` · Drive: ${driveShare.status}` : ''}).`,
+        );
         invalidateCache(req.spreadsheetId!);
         return {
-          idUser,
-          namaLengkap: body.namaLengkap,
-          username: body.username,
-          role,
-          tingkatAkses: role === 'ADMIN DPRt' ? 'DPRt' : 'DPC',
-          wilayahAkses: wilayah,
-          statusAkun: body.statusAkun,
-          terakhirLogin: '',
-          dibuatPada: now,
-        } satisfies SafeUser;
+          item: {
+            idUser,
+            namaLengkap: body.namaLengkap,
+            username: body.username,
+            role,
+            tingkatAkses: role === 'ADMIN DPRt' ? 'DPRt' : 'DPC',
+            wilayahAkses: wilayah,
+            statusAkun: body.statusAkun,
+            terakhirLogin: '',
+            dibuatPada: now,
+            email: approvedEmail,
+          } satisfies SafeUser,
+          driveShare,
+        };
       });
-      res.status(201).json({ item: created });
+      res.status(201).json(created);
     } catch (err) {
       if (err instanceof Error && 'statusCode' in err) {
         res.status(Number((err as Error & { statusCode: number }).statusCode)).json({ error: err.message });
@@ -935,35 +1048,107 @@ export function registerAdminRoutes(router: Router): void {
         role: z.enum(ROLES),
         wilayahAkses: z.string().trim().max(80).default('SEMUA'),
         statusAkun: z.enum(['Aktif', 'Nonaktif']).default('Aktif'),
+        email: z.string().trim().max(160).optional(),
       });
       const body = schema.parse(req.body);
       const role = normalizeRole(body.role);
-      const wilayah = role === 'SUPER ADMIN' || role === 'ADMIN DPC' ? 'SEMUA' : normalizeVillageName(body.wilayahAkses) || 'SEMUA';
+      const wilayah = resolveUserWilayahAkses(role, body.wilayahAkses);
+      const tingkatAkses = role === 'ADMIN DPRt' ? 'DPRt' : 'DPC';
+      const hasEmailField = body.email !== undefined;
+      const approvedEmail = hasEmailField ? normalizeApprovedEmail(body.email!) : undefined;
 
-      await withSpreadsheetLock(req.spreadsheetId!, async () => {
+      const outcome = await withSpreadsheetLock(req.spreadsheetId!, async () => {
         const snapshot = await loadSnapshot(req.spreadsheetId!, req.googleToken!, true);
-        const found = parseUsers(snapshot).find((u) => u.user.idUser.toUpperCase() === id);
+        const list = parseUsers(snapshot);
+        const found = list.find((u) => u.user.idUser.toUpperCase() === id);
         if (!found) throw Object.assign(new Error('Pengguna tidak ditemukan.'), { statusCode: 404 });
         if (found.user.username.toLowerCase() === req.currentUser!.username.toLowerCase() && (body.statusAkun !== 'Aktif' || role !== 'SUPER ADMIN')) {
           throw Object.assign(new Error('Anda tidak dapat menonaktifkan atau menurunkan peran akun sendiri.'), { statusCode: 400 });
         }
-        const table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
-        await updateMappedRowPreservingFormulas(req.spreadsheetId!, req.googleToken!, table, found.rowNumber, {
+        if (
+          approvedEmail &&
+          list.some(
+            (u) =>
+              u.user.idUser.toUpperCase() !== id &&
+              (u.user.email || '').toLowerCase() === approvedEmail,
+          )
+        ) {
+          throw Object.assign(new Error('Email Disetujui sudah dipakai oleh akun pengguna lain.'), { statusCode: 409 });
+        }
+        let table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
+        if (approvedEmail && table.headers.length > 0) {
+          table = await ensureUsersEmailHeader(req.spreadsheetId!, req.googleToken!, table);
+        }
+        const updatePayload: Partial<Record<'namaLengkap' | 'role' | 'tingkatAkses' | 'wilayahAkses' | 'statusAkun' | 'email', string>> = {
           namaLengkap: body.namaLengkap,
           role,
-          tingkatAkses: role === 'ADMIN DPRt' ? 'DPRt' : 'DPC',
+          tingkatAkses,
           wilayahAkses: wilayah,
           statusAkun: body.statusAkun,
-        });
+        };
+        if (hasEmailField) {
+          updatePayload.email = approvedEmail;
+        }
+        await updateMappedRowPreservingFormulas(req.spreadsheetId!, req.googleToken!, table, found.rowNumber, updatePayload);
+        const previousEmail = (found.user.email || '').trim().toLowerCase();
+        const finalEmail = hasEmailField ? approvedEmail! : previousEmail;
         if (body.statusAkun !== 'Aktif') {
           destroyUserSessions(req.spreadsheetId!, found.user.username);
         } else {
-          updateSessionUser(req.spreadsheetId!, { ...found.user, namaLengkap: body.namaLengkap, role, wilayahAkses: wilayah, statusAkun: body.statusAkun });
+          updateSessionUser(req.spreadsheetId!, {
+            ...found.user,
+            namaLengkap: body.namaLengkap,
+            role,
+            tingkatAkses,
+            wilayahAkses: wilayah,
+            statusAkun: body.statusAkun,
+            email: finalEmail,
+          });
         }
-        await appendActivityLog(req.spreadsheetId!, req.googleToken!, req.currentUser!.username, 'UBAH', 'USERS', `Memperbarui pengguna ${found.user.username} (${role}, ${wilayah}, ${body.statusAkun}).`);
+
+        const otherActiveEmails = new Set(
+          list
+            .filter((u) => u.user.idUser.toUpperCase() !== id && u.user.statusAkun.toLowerCase() === 'aktif' && u.user.email)
+            .map((u) => (u.user.email || '').trim().toLowerCase()),
+        );
+        let driveShare: DriveShareResult | undefined;
+        let revokedDriveShare: DriveShareResult | undefined;
+
+        if (previousEmail && previousEmail !== finalEmail && !otherActiveEmails.has(previousEmail)) {
+          revokedDriveShare = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+            email: previousEmail,
+            appRole: found.user.role,
+            action: 'revoke',
+          });
+        }
+        if (body.statusAkun !== 'Aktif') {
+          if (finalEmail && !otherActiveEmails.has(finalEmail)) {
+            driveShare = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+              email: finalEmail,
+              appRole: role,
+              action: 'revoke',
+            });
+          }
+        } else if (finalEmail) {
+          driveShare = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+            email: finalEmail,
+            appRole: role,
+            action: 'grant',
+          });
+        }
+
+        await appendActivityLog(
+          req.spreadsheetId!,
+          req.googleToken!,
+          req.currentUser!.username,
+          'UBAH',
+          'USERS',
+          `Memperbarui pengguna ${found.user.username} (${role}, ${wilayah}, ${body.statusAkun}${finalEmail ? `, email: ${finalEmail}` : ''}${driveShare ? ` · Drive: ${driveShare.status}` : ''}).`,
+        );
         invalidateCache(req.spreadsheetId!);
+        return { driveShare, revokedDriveShare };
       });
-      res.json({ ok: true });
+      res.json({ ok: true, ...outcome });
     } catch (err) {
       if (err instanceof Error && 'statusCode' in err) {
         res.status(Number((err as Error & { statusCode: number }).statusCode)).json({ error: err.message });
@@ -1011,9 +1196,10 @@ export function registerAdminRoutes(router: Router): void {
         return;
       }
       const id = String(req.params.id ?? '').trim().toUpperCase();
-      await withSpreadsheetLock(req.spreadsheetId!, async () => {
+      const outcome = await withSpreadsheetLock(req.spreadsheetId!, async () => {
         const snapshot = await loadSnapshot(req.spreadsheetId!, req.googleToken!, true);
-        const found = parseUsers(snapshot).find((u) => u.user.idUser.toUpperCase() === id);
+        const list = parseUsers(snapshot);
+        const found = list.find((u) => u.user.idUser.toUpperCase() === id);
         if (!found) throw Object.assign(new Error('Pengguna tidak ditemukan.'), { statusCode: 404 });
         if (found.user.username.toLowerCase() === req.currentUser!.username.toLowerCase()) {
           throw Object.assign(new Error('Tidak dapat menghapus akun yang sedang digunakan.'), { statusCode: 400 });
@@ -1021,15 +1207,181 @@ export function registerAdminRoutes(router: Router): void {
         const meta = findSheetExact(snapshot.meta, CORE_SHEETS.USERS)!;
         await deleteSheetRow(req.spreadsheetId!, req.googleToken!, meta.sheetId, found.rowNumber);
         destroyUserSessions(req.spreadsheetId!, found.user.username);
-        await appendActivityLog(req.spreadsheetId!, req.googleToken!, req.currentUser!.username, 'HAPUS', 'USERS', `Menghapus akun pengguna ${found.user.username}.`);
+
+        const deletedEmail = (found.user.email || '').trim().toLowerCase();
+        const stillUsed = list.some(
+          (u) =>
+            u.user.idUser.toUpperCase() !== id &&
+            u.user.statusAkun.toLowerCase() === 'aktif' &&
+            (u.user.email || '').trim().toLowerCase() === deletedEmail,
+        );
+        let driveShare: DriveShareResult | undefined;
+        if (deletedEmail && !stillUsed) {
+          driveShare = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+            email: deletedEmail,
+            appRole: found.user.role,
+            action: 'revoke',
+          });
+        }
+
+        await appendActivityLog(
+          req.spreadsheetId!,
+          req.googleToken!,
+          req.currentUser!.username,
+          'HAPUS',
+          'USERS',
+          `Menghapus akun pengguna ${found.user.username}${driveShare ? ` · Drive: ${driveShare.status}` : ''}.`,
+        );
         invalidateCache(req.spreadsheetId!);
+        return { driveShare };
       });
-      res.json({ ok: true });
+      res.json({ ok: true, ...outcome });
     } catch (err) {
       if (err instanceof Error && 'statusCode' in err) {
         res.status(Number((err as Error & { statusCode: number }).statusCode)).json({ error: err.message });
         return;
       }
+      handleError(res, err);
+    }
+  });
+
+  // One-click Drive share sync for all active users with Email Disetujui
+  router.post('/users/sync-drive-shares', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      if (!req.permissions!.canManageUsers) {
+        res.status(403).json({ error: 'Hanya Super Admin yang dapat menyinkronkan izin Google Drive.' });
+        return;
+      }
+      const snapshot = await loadSnapshot(req.spreadsheetId!, req.googleToken!, true);
+      const targets = parseUsers(snapshot)
+        .map((u) => u.user)
+        .filter((u) => u.statusAkun.toLowerCase() === 'aktif' && Boolean((u.email || '').trim()));
+
+      if (targets.length === 0) {
+        res.json({
+          total: 0,
+          shared: 0,
+          updated: 0,
+          alreadyShared: 0,
+          skippedOwner: 0,
+          failed: 0,
+          needsScope: false,
+          results: [],
+        });
+        return;
+      }
+
+      let cachedPermissions: Awaited<ReturnType<typeof listSpreadsheetDrivePermissions>> | undefined;
+      try {
+        cachedPermissions = await listSpreadsheetDrivePermissions(req.spreadsheetId!, req.googleToken!);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Gagal membaca izin Google Drive.';
+        const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code ?? '') : '';
+        res.json({
+          total: targets.length,
+          shared: 0,
+          updated: 0,
+          alreadyShared: 0,
+          skippedOwner: 0,
+          failed: targets.length,
+          needsScope: code === 'DRIVE_SHARE_SCOPE_MISSING',
+          results: targets.map((t) => ({
+            idUser: t.idUser,
+            username: t.username,
+            email: t.email || '',
+            status: code === 'DRIVE_SHARE_SCOPE_MISSING' ? 'needs_scope' : 'forbidden',
+            message: msg,
+          })),
+        });
+        return;
+      }
+
+      let shared = 0;
+      let updated = 0;
+      let alreadyShared = 0;
+      let skippedOwner = 0;
+      let failed = 0;
+      let needsScope = false;
+      const results: Array<DriveShareResult & { idUser: string; username: string }> = [];
+
+      for (const u of targets) {
+        const r = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+          email: u.email || '',
+          appRole: u.role,
+          action: 'grant',
+          cachedPermissions,
+        });
+        results.push({ ...r, idUser: u.idUser, username: u.username });
+        if (r.status === 'shared') shared++;
+        else if (r.status === 'updated') updated++;
+        else if (r.status === 'already_shared') alreadyShared++;
+        else if (r.status === 'skipped_owner') skippedOwner++;
+        else {
+          failed++;
+          if (r.status === 'needs_scope') {
+            needsScope = true;
+            break;
+          }
+        }
+      }
+
+      await appendActivityLog(
+        req.spreadsheetId!,
+        req.googleToken!,
+        req.currentUser!.username,
+        'SYNC_DRIVE_SHARE',
+        'USERS',
+        `Sinkronisasi share Drive: ${shared} baru, ${updated} diperbarui, ${alreadyShared} sudah sesuai, ${failed} gagal.`,
+      );
+      res.json({
+        total: targets.length,
+        shared,
+        updated,
+        alreadyShared,
+        skippedOwner,
+        failed,
+        needsScope,
+        results,
+      });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // One-click Drive share for a single user
+  router.post('/users/:id/share-drive', requireAuth, async (req: AuthedRequest, res) => {
+    try {
+      if (!req.permissions!.canManageUsers) {
+        res.status(403).json({ error: 'Hanya Super Admin yang dapat membagikan file Google Drive.' });
+        return;
+      }
+      const id = String(req.params.id ?? '').trim().toUpperCase();
+      const snapshot = await loadSnapshot(req.spreadsheetId!, req.googleToken!, true);
+      const found = parseUsers(snapshot).find((u) => u.user.idUser.toUpperCase() === id);
+      if (!found) {
+        res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+        return;
+      }
+      const email = (found.user.email || '').trim().toLowerCase();
+      if (!email) {
+        res.status(400).json({ error: 'Akun ini belum memiliki Email Disetujui. Klik Edit untuk menambahkannya terlebih dahulu.' });
+        return;
+      }
+      const driveShare = await syncSpreadsheetDriveShare(req.spreadsheetId!, req.googleToken!, {
+        email,
+        appRole: found.user.role,
+        action: found.user.statusAkun.toLowerCase() === 'aktif' ? 'grant' : 'revoke',
+      });
+      await appendActivityLog(
+        req.spreadsheetId!,
+        req.googleToken!,
+        req.currentUser!.username,
+        'SHARE_DRIVE',
+        'USERS',
+        `Bagikan otomatis Drive untuk ${found.user.username} (${email}): ${driveShare.status}.`,
+      );
+      res.json({ ok: true, driveShare });
+    } catch (err) {
       handleError(res, err);
     }
   });
@@ -1297,11 +1649,12 @@ export function registerAdminRoutes(router: Router): void {
           if (!Object.prototype.hasOwnProperty.call(body.sheets, sheetName)) continue;
           const rows = body.sheets[sheetName];
           if (!Array.isArray(rows) || rows.length === 0) continue;
-          const headers = Object.prototype.hasOwnProperty.call(SHEET_HEADERS, sheetName)
-            ? SHEET_HEADERS[sheetName]
+          const normalizedKey = sheetName.toUpperCase();
+          const headers = Object.prototype.hasOwnProperty.call(SHEET_HEADERS, normalizedKey)
+            ? SHEET_HEADERS[normalizedKey]
             : rows[0].map((c) => String(c ?? ''));
           const { actualTitle } = await ensureSheetWithHeaders(req.spreadsheetId!, req.googleToken!, sheetName, headers);
-          await clearRange(req.spreadsheetId!, req.googleToken!, `${quoteSheetName(actualTitle)}!A1:Z5000`);
+          await clearRange(req.spreadsheetId!, req.googleToken!, `${quoteSheetName(actualTitle)}!A1:AZ5000`);
           await writeRangeRaw(req.spreadsheetId!, req.googleToken!, `${quoteSheetName(actualTitle)}!A1`, rows);
           restoredSheets++;
           restoredRows += rows.length;

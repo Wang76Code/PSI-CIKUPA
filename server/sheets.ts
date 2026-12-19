@@ -422,6 +422,240 @@ async function driveFetch<T>(url: string, accessToken: string): Promise<T> {
   throw lastError instanceof Error ? lastError : new SheetsApiError('Gagal menghubungi Google Drive.', 503, 'DRIVE_ERROR');
 }
 
+export interface DriveShareResult {
+  status:
+    | 'shared'
+    | 'updated'
+    | 'already_shared'
+    | 'revoked'
+    | 'skipped_owner'
+    | 'skipped_empty'
+    | 'needs_scope'
+    | 'forbidden'
+    | 'error';
+  role?: 'writer' | 'reader';
+  email?: string;
+  message: string;
+}
+
+interface RawDrivePermission {
+  id?: string;
+  type?: string;
+  role?: string;
+  emailAddress?: string;
+}
+
+export function driveRoleForAppRole(role: string): 'writer' | 'reader' {
+  const upper = String(role ?? '').trim().toUpperCase();
+  if (upper === 'VIEWER') return 'reader';
+  return 'writer';
+}
+
+function driveRoleLabel(role: 'writer' | 'reader'): string {
+  return role === 'writer' ? 'Editor' : 'Viewer';
+}
+
+async function driveRequestRaw<T>(
+  url: string,
+  accessToken: string,
+  options: { method?: string; body?: unknown } = {},
+): Promise<T> {
+  const res = await fetch(url, {
+    method: options.method ?? 'GET',
+    signal: AbortSignal.timeout(20_000),
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+    },
+    ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
+  });
+
+  if (res.status === 204) {
+    return undefined as T;
+  }
+
+  const bodyText = await res.text();
+  if (res.ok) {
+    return (bodyText ? JSON.parse(bodyText) : undefined) as T;
+  }
+
+  let apiMessage = `Google Drive error (${res.status})`;
+  let reason = '';
+  try {
+    const parsed = JSON.parse(bodyText);
+    if (parsed?.error?.message) apiMessage = String(parsed.error.message);
+    reason = String(
+      parsed?.error?.details?.[0]?.reason ??
+        parsed?.error?.errors?.[0]?.reason ??
+        parsed?.error?.status ??
+        '',
+    );
+  } catch {
+    if (bodyText) apiMessage = bodyText.slice(0, 240);
+  }
+  const shortMessage = apiMessage.replace(/\s+/g, ' ').trim().slice(0, 240);
+
+  if (res.status === 401) {
+    throw new SheetsApiError('Sesi Google Anda berakhir. Silakan masuk ulang dengan Google.', 401, 'GOOGLE_UNAUTHORIZED');
+  }
+  if (res.status === 403) {
+    const lower = `${reason} ${shortMessage}`.toLowerCase();
+    if (lower.includes('insufficient') || lower.includes('scope')) {
+      throw new SheetsApiError(
+        'Izin otomatis bagikan Google Drive belum aktif. Silakan setujui ulang izin Google Drive.',
+        403,
+        'DRIVE_SHARE_SCOPE_MISSING',
+      );
+    }
+    throw new SheetsApiError(
+      `Tidak memiliki izin untuk membagikan file ini di Google Drive. (${shortMessage})`,
+      403,
+      'DRIVE_SHARE_FORBIDDEN',
+    );
+  }
+  throw new SheetsApiError(shortMessage, res.status, 'DRIVE_SHARE_ERROR');
+}
+
+export async function listSpreadsheetDrivePermissions(
+  spreadsheetId: string,
+  accessToken: string,
+): Promise<RawDrivePermission[]> {
+  assertNotAppsScriptReadOnly(spreadsheetId);
+  const all: RawDrivePermission[] = [];
+  let pageToken = '';
+  for (let page = 0; page < 5; page++) {
+    const params = new URLSearchParams({
+      supportsAllDrives: 'true',
+      pageSize: '100',
+      fields: 'nextPageToken,permissions(id,type,role,emailAddress)',
+    });
+    if (pageToken) params.set('pageToken', pageToken);
+    const data = await driveRequestRaw<{ nextPageToken?: string; permissions?: RawDrivePermission[] }>(
+      `${DRIVE_FILES_BASE}/${encodeURIComponent(spreadsheetId)}/permissions?${params.toString()}`,
+      accessToken,
+    );
+    if (data?.permissions?.length) {
+      all.push(...data.permissions);
+    }
+    if (!data?.nextPageToken) break;
+    pageToken = data.nextPageToken;
+  }
+  return all;
+}
+
+export async function syncSpreadsheetDriveShare(
+  spreadsheetId: string,
+  accessToken: string,
+  opts: {
+    email: string;
+    appRole: string;
+    action: 'grant' | 'revoke';
+    cachedPermissions?: RawDrivePermission[];
+  },
+): Promise<DriveShareResult> {
+  const email = String(opts.email ?? '').trim().toLowerCase();
+  if (!email) {
+    return { status: 'skipped_empty', message: 'Tidak ada Email Disetujui untuk dibagikan.' };
+  }
+  if (!accessToken || isAppsScriptSpreadsheetId(spreadsheetId)) {
+    return { status: 'forbidden', email, message: 'Koneksi ini tidak mendukung berbagi file Google Drive secara otomatis.' };
+  }
+
+  const targetRole = driveRoleForAppRole(opts.appRole);
+  const label = driveRoleLabel(targetRole);
+
+  try {
+    const perms = opts.cachedPermissions ?? (await listSpreadsheetDrivePermissions(spreadsheetId, accessToken));
+    const existing = perms.find(
+      (p) => p.type === 'user' && String(p.emailAddress ?? '').trim().toLowerCase() === email,
+    );
+
+    if (opts.action === 'revoke') {
+      if (!existing?.id) {
+        return { status: 'skipped_empty', email, message: `Email ${email} sudah tidak memiliki akses Drive.` };
+      }
+      if (existing.role === 'owner') {
+        return { status: 'skipped_owner', email, message: `Akses pemilik file (${email}) tidak dapat dicabut.` };
+      }
+      await driveRequestRaw(
+        `${DRIVE_FILES_BASE}/${encodeURIComponent(spreadsheetId)}/permissions/${encodeURIComponent(existing.id)}?supportsAllDrives=true`,
+        accessToken,
+        { method: 'DELETE' },
+      );
+      if (opts.cachedPermissions) {
+        const idx = opts.cachedPermissions.indexOf(existing);
+        if (idx >= 0) opts.cachedPermissions.splice(idx, 1);
+      }
+      return { status: 'revoked', email, message: `Akses Google Drive untuk ${email} otomatis dicabut.` };
+    }
+
+    // Grant or update role
+    if (existing?.id) {
+      if (existing.role === 'owner') {
+        return { status: 'skipped_owner', role: 'writer', email, message: `${email} adalah pemilik file spreadsheet.` };
+      }
+      if (existing.role === targetRole) {
+        return {
+          status: 'already_shared',
+          role: targetRole,
+          email,
+          message: `File spreadsheet sudah dibagikan ke ${email} sebagai ${label}.`,
+        };
+      }
+      await driveRequestRaw(
+        `${DRIVE_FILES_BASE}/${encodeURIComponent(spreadsheetId)}/permissions/${encodeURIComponent(existing.id)}?supportsAllDrives=true&fields=id,role,emailAddress`,
+        accessToken,
+        { method: 'PATCH', body: { role: targetRole } },
+      );
+      existing.role = targetRole;
+      return {
+        status: 'updated',
+        role: targetRole,
+        email,
+        message: `Hak akses Google Drive untuk ${email} otomatis diubah menjadi ${label}.`,
+      };
+    }
+
+    const created = await driveRequestRaw<RawDrivePermission>(
+      `${DRIVE_FILES_BASE}/${encodeURIComponent(spreadsheetId)}/permissions?supportsAllDrives=true&sendNotificationEmail=true&fields=id,role,emailAddress`,
+      accessToken,
+      {
+        method: 'POST',
+        body: {
+          type: 'user',
+          role: targetRole,
+          emailAddress: email,
+        },
+      },
+    );
+    if (opts.cachedPermissions && created) {
+      opts.cachedPermissions.push(created);
+    }
+    return {
+      status: 'shared',
+      role: targetRole,
+      email,
+      message: `Spreadsheet otomatis dibagikan ke ${email} sebagai ${label}.`,
+    };
+  } catch (err) {
+    if (err instanceof SheetsApiError) {
+      if (err.code === 'DRIVE_SHARE_SCOPE_MISSING') {
+        return { status: 'needs_scope', role: targetRole, email, message: err.message };
+      }
+      if (err.code === 'DRIVE_SHARE_FORBIDDEN') {
+        return { status: 'forbidden', role: targetRole, email, message: err.message };
+      }
+      return { status: 'error', role: targetRole, email, message: err.message };
+    }
+    return {
+      status: 'error',
+      role: targetRole,
+      email,
+      message: err instanceof Error ? err.message : 'Gagal membagikan file di Google Drive.',
+    };
+  }
+}
+
 function mapRawDriveFile(file: RawDriveFile): DriveSpreadsheetCandidate | null {
   if (!file.id) return null;
   const name = file.name?.trim() || 'Spreadsheet Tanpa Nama';
@@ -706,7 +940,7 @@ const FIELD_ALIASES = {
   rtRw: ['RTRW', 'RT', 'RW'],
   desaKelurahan: ['DESAKELURAHAN', 'DESA', 'KELURAHAN', 'WILAYAH', 'ASALDESA'],
   noTelepon: ['NOTELEPONWA', 'NOTELEPON', 'NOTELP', 'NOHP', 'NOHPWA', 'WA', 'WHATSAPP', 'TELEPON', 'HP', 'NOMORHP'],
-  email: ['EMAIL', 'SUREL', 'ALAMATEMAIL'],
+  email: ['EMAIL', 'SUREL', 'ALAMATEMAIL', 'EMAILDISETUJUI', 'EMAILAKSES', 'EMAILGOOGLE', 'APPROVEDEMAIL'],
   jabatan: ['JABATAN', 'JABATANORGANISASI', 'NAMAJABATAN', 'POSISI'],
   tanggalBergabung: ['TANGGALBERGABUNG', 'TGLBERGABUNG', 'TGLGABUNG', 'BERGABUNG'],
   statusKeanggotaan: ['STATUSKEANGGOTAAN', 'STATUSANGGOTA', 'STATUS'],

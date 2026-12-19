@@ -15,7 +15,7 @@ export const GOOGLE_CLOUD_PROJECT_NUMBER = String(firebaseConfig.messagingSender
 
 export const SCOPES = [
   'https://www.googleapis.com/auth/spreadsheets',
-  'https://www.googleapis.com/auth/drive.metadata.readonly',
+  'https://www.googleapis.com/auth/drive',
 ] as const;
 
 const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
@@ -39,20 +39,28 @@ export async function testConnection(): Promise<void> {
 
 void testConnection();
 
-const workspaceProvider = new GoogleAuthProvider();
-for (const scope of SCOPES) {
-  workspaceProvider.addScope(scope);
+function createWorkspaceProvider(options: { forceConsent?: boolean; loginHint?: string | null } = {}): GoogleAuthProvider {
+  const provider = new GoogleAuthProvider();
+  for (const scope of SCOPES) {
+    provider.addScope(scope);
+  }
+  const params: Record<string, string> = {
+    include_granted_scopes: 'true',
+  };
+  if (options.forceConsent) {
+    params.prompt = 'consent';
+  }
+  if (options.loginHint) {
+    params.login_hint = options.loginHint;
+  }
+  provider.setCustomParameters(params);
+  return provider;
 }
-workspaceProvider.setCustomParameters({
-  prompt: 'select_account',
-  include_granted_scopes: 'true',
-});
+
+const workspaceProvider = createWorkspaceProvider();
 
 // Basic Google Sign-In provider without Google Sheets/Drive scopes for Election-only users (e.g. Saksi TPS).
 const electionOnlyProvider = new GoogleAuthProvider();
-electionOnlyProvider.setCustomParameters({
-  prompt: 'select_account',
-});
 
 // Strictly in-memory token cache (never stored in localStorage or sessionStorage).
 let isSigningIn = false;
@@ -75,17 +83,11 @@ export function initAuth(
 export async function googleSignIn(options: { forceConsent?: boolean } = {}): Promise<{ user: User; accessToken: string }> {
   isSigningIn = true;
   try {
-    let activeProvider = workspaceProvider;
-    if (options.forceConsent) {
-      activeProvider = new GoogleAuthProvider();
-      for (const scope of SCOPES) {
-        activeProvider.addScope(scope);
-      }
-      activeProvider.setCustomParameters({
-        prompt: 'select_account consent',
-        include_granted_scopes: 'true',
-      });
-    }
+    const loginHint = auth.currentUser?.email || null;
+    const activeProvider =
+      options.forceConsent || loginHint
+        ? createWorkspaceProvider({ forceConsent: options.forceConsent, loginHint })
+        : workspaceProvider;
     const result = await signInWithPopup(auth, activeProvider);
     const credential = GoogleAuthProvider.credentialFromResult(result);
     if (!credential?.accessToken) {
@@ -101,7 +103,13 @@ export async function googleSignIn(options: { forceConsent?: boolean } = {}): Pr
 export async function googleSignInElectionOnly(): Promise<{ user: User }> {
   isSigningIn = true;
   try {
-    const result = await signInWithPopup(auth, electionOnlyProvider);
+    const loginHint = auth.currentUser?.email || null;
+    let activeProvider = electionOnlyProvider;
+    if (loginHint) {
+      activeProvider = new GoogleAuthProvider();
+      activeProvider.setCustomParameters({ login_hint: loginHint });
+    }
+    const result = await signInWithPopup(auth, activeProvider);
     return { user: result.user };
   } finally {
     isSigningIn = false;

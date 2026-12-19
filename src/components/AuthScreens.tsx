@@ -85,6 +85,9 @@ export function SignedOutLanding({
   onSignInElectionOnly,
   isSigningInElection,
   appsScriptStatus = 'none',
+  onDirectLogin,
+  directLoginBusy = false,
+  directLoginError = null,
   onOpenAppsScriptLogin,
   notice,
   customLogoUrl,
@@ -94,10 +97,26 @@ export function SignedOutLanding({
   onSignInElectionOnly?: () => void;
   isSigningInElection?: boolean;
   appsScriptStatus?: 'none' | 'needs_admin_secret' | 'ready';
+  onDirectLogin?: (username: string, password: string) => void;
+  directLoginBusy?: boolean;
+  directLoginError?: string | null;
   onOpenAppsScriptLogin?: () => void;
   notice: string | null;
   customLogoUrl?: string | null;
 }) {
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+
+  const isDirectReady = appsScriptStatus === 'ready' && Boolean(onDirectLogin);
+  const anyBusy = isSigningIn || isSigningInElection || directLoginBusy;
+
+  const handleDirectSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    if (!onDirectLogin || !username.trim() || !password) return;
+    onDirectLogin(username.trim(), password);
+  };
+
   return (
     <div className="min-h-screen bg-[#F8F9FA] dark:bg-[#0D0F12] flex items-center justify-center p-6">
       <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
@@ -113,7 +132,7 @@ export function SignedOutLanding({
               Sistem Informasi Manajemen Organisasi
             </h1>
             <p className="text-base text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed max-w-xl">
-              Platform administrasi terpadu untuk mengelola keanggotaan 14 desa/kelurahan, struktur pengurus DPC dan DPRt, jadwal rapat, absensi, laporan resmi, serta audit data langsung pada Google Sheets pribadi organisasi Anda.
+              Platform administrasi terpadu untuk mengelola keanggotaan 14 desa/kelurahan, struktur pengurus DPC dan DPRt, jadwal rapat, absensi, laporan resmi, serta audit data langsung pada database organisasi.
             </p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#E4E7EC] dark:border-[#262B35]">
@@ -134,80 +153,180 @@ export function SignedOutLanding({
 
         <div className="lg:col-span-5">
           <div className="rounded-xl border border-[#E4E7EC] dark:border-[#262B35] bg-white dark:bg-[#14171C] p-6 sm:p-8 space-y-5">
-            <div>
-              <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#F3F4F6]">
-                Hubungkan Google Sheets
-              </h2>
-              <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 leading-relaxed">
-                Masuk dengan akun Google yang memiliki akses ke spreadsheet <strong className="font-medium text-[#111827] dark:text-[#F3F4F6]">{TARGET_SPREADSHEET_TITLE}</strong>. Aplikasi akan menemukannya dan menghubungkan langsung secara otomatis.
-              </p>
-            </div>
-
-            {notice && <ErrorBanner message={notice} />}
-
-            <button
-              type="button"
-              onClick={onSignIn}
-              disabled={isSigningIn || isSigningInElection}
-              className="gsi-material-button w-full"
-            >
-              {isSigningIn ? <Loader2 className="h-5 w-5 animate-spin text-[#C81E2B]" /> : <GoogleGIcon />}
-              <span>{isSigningIn ? 'Menghubungkan...' : 'Sign in with Google'}</span>
-            </button>
-
-            {onSignInElectionOnly && (
-              <div className="space-y-2">
-                <div className="relative flex items-center justify-center">
-                  <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
-                  <span className="px-2.5 text-[11px] text-[#6B7280] dark:text-[#9CA3AF] bg-white dark:bg-[#14171C] whitespace-nowrap">
-                    atau khusus tim pemilu
-                  </span>
-                  <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
+            {isDirectReady ? (
+              <>
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#F3F4F6]">
+                    Masuk ke SIMO PSI
+                  </h2>
+                  <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 leading-relaxed">
+                    Masuk langsung menggunakan <strong>username</strong> dan <strong>kata sandi</strong> tanpa login Google atau konfigurasi email.
+                  </p>
                 </div>
+
+                {(directLoginError || notice) && (
+                  <ErrorBanner message={directLoginError || notice || ''} />
+                )}
+
+                <form onSubmit={handleDirectSubmit} className="space-y-3.5">
+                  <div>
+                    <label htmlFor="landing-user" className={labelClass}>Username</label>
+                    <input
+                      id="landing-user"
+                      type="text"
+                      required
+                      autoComplete="username"
+                      value={username}
+                      onChange={(e) => setUsername(e.target.value)}
+                      placeholder="Masukkan username"
+                      className={inputClass}
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="landing-pass" className={labelClass}>Kata Sandi</label>
+                    <div className="relative">
+                      <input
+                        id="landing-pass"
+                        type={showPass ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={password}
+                        onChange={(e) => setPassword(e.target.value)}
+                        placeholder="Masukkan kata sandi"
+                        className={`${inputClass} pr-10`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPass((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#6B7280] hover:text-[#111827] dark:hover:text-white p-1"
+                        aria-label={showPass ? 'Sembunyikan kata sandi' : 'Tampilkan kata sandi'}
+                      >
+                        {showPass ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <button type="submit" disabled={anyBusy} className={`${btnPrimary} w-full mt-1`}>
+                    {directLoginBusy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                    <span>{directLoginBusy ? 'Memverifikasi...' : 'Masuk'}</span>
+                  </button>
+                </form>
+
+                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
+                  Terhubung ke server Google Apps Script (mode baca saja).
+                </p>
+
+                <div className="space-y-2 pt-1">
+                  <div className="relative flex items-center justify-center">
+                    <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
+                    <span className="px-2.5 text-[11px] text-[#6B7280] dark:text-[#9CA3AF] bg-white dark:bg-[#14171C] whitespace-nowrap">
+                      opsi koneksi lain
+                    </span>
+                    <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onSignIn}
+                    disabled={anyBusy}
+                    className={`${btnSecondary} w-full text-xs py-2`}
+                  >
+                    {isSigningIn ? <Loader2 className="h-4 w-4 animate-spin text-[#C81E2B]" /> : <GoogleGIcon />}
+                    <span>{isSigningIn ? 'Menghubungkan...' : 'Hubungkan Google Sheets (Mode Edit)'}</span>
+                  </button>
+                  {onSignInElectionOnly && (
+                    <button
+                      type="button"
+                      onClick={onSignInElectionOnly}
+                      disabled={anyBusy}
+                      className={`${btnSecondary} w-full text-xs py-2`}
+                    >
+                      {isSigningInElection ? <Loader2 className="h-4 w-4 animate-spin text-[#C81E2B]" /> : <Vote className="h-4 w-4 text-[#C81E2B]" />}
+                      <span>{isSigningInElection ? 'Memverifikasi...' : 'Modul Pemilu (Saksi / BAPILU)'}</span>
+                    </button>
+                  )}
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <h2 className="font-display text-xl font-semibold text-[#111827] dark:text-[#F3F4F6]">
+                    Hubungkan Google Sheets
+                  </h2>
+                  <p className="text-sm text-[#6B7280] dark:text-[#9CA3AF] mt-1 leading-relaxed">
+                    Masuk dengan akun Google yang memiliki akses ke spreadsheet <strong className="font-medium text-[#111827] dark:text-[#F3F4F6]">{TARGET_SPREADSHEET_TITLE}</strong>. Aplikasi akan menemukannya dan menghubungkan langsung secara otomatis.
+                  </p>
+                </div>
+
+                {notice && <ErrorBanner message={notice} />}
+
                 <button
                   type="button"
-                  onClick={onSignInElectionOnly}
-                  disabled={isSigningIn || isSigningInElection}
-                  className={`${btnSecondary} w-full py-2.5`}
+                  onClick={onSignIn}
+                  disabled={anyBusy}
+                  className="gsi-material-button w-full"
                 >
-                  {isSigningInElection ? <Loader2 className="h-4 w-4 animate-spin text-[#C81E2B]" /> : <Vote className="h-4 w-4 text-[#C81E2B]" />}
-                  <span>{isSigningInElection ? 'Memverifikasi...' : 'Masuk Modul Pemilu (Saksi / BAPILU)'}</span>
+                  {isSigningIn ? <Loader2 className="h-5 w-5 animate-spin text-[#C81E2B]" /> : <GoogleGIcon />}
+                  <span>{isSigningIn ? 'Menghubungkan...' : 'Sign in with Google'}</span>
                 </button>
-                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
-                  Untuk Saksi TPS &amp; tim BAPILU tanpa perlu akses file Google Sheets organisasi.
-                </p>
-              </div>
-            )}
 
-            {appsScriptStatus === 'ready' && onOpenAppsScriptLogin && (
-              <div className="space-y-1.5">
-                <button
-                  type="button"
-                  onClick={onOpenAppsScriptLogin}
-                  disabled={isSigningIn || isSigningInElection}
-                  className={`${btnSecondary} w-full py-2.5`}
-                >
-                  <Database className="h-4 w-4 text-[#C81E2B]" />
-                  <span>Masuk via Apps Script (Baca Saja)</span>
-                </button>
-                <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
-                  Memuat data langsung dari URL Apps Script server menggunakan akun admin.
-                </p>
-              </div>
-            )}
+                {onSignInElectionOnly && (
+                  <div className="space-y-2">
+                    <div className="relative flex items-center justify-center">
+                      <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
+                      <span className="px-2.5 text-[11px] text-[#6B7280] dark:text-[#9CA3AF] bg-white dark:bg-[#14171C] whitespace-nowrap">
+                        atau khusus tim pemilu
+                      </span>
+                      <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={onSignInElectionOnly}
+                      disabled={anyBusy}
+                      className={`${btnSecondary} w-full py-2.5`}
+                    >
+                      {isSigningInElection ? <Loader2 className="h-4 w-4 animate-spin text-[#C81E2B]" /> : <Vote className="h-4 w-4 text-[#C81E2B]" />}
+                      <span>{isSigningInElection ? 'Memverifikasi...' : 'Masuk Modul Pemilu (Saksi / BAPILU)'}</span>
+                    </button>
+                    <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
+                      Untuk Saksi TPS &amp; tim BAPILU tanpa perlu akses file Google Sheets organisasi.
+                    </p>
+                  </div>
+                )}
 
-            {appsScriptStatus === 'needs_admin_secret' && (
-              <div className="rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-[#F8F9FA] dark:bg-[#1C2028] px-3 py-2 text-[11px] text-[#4B5563] dark:text-[#9CA3AF] leading-snug">
-                URL Apps Script terdeteksi di server. Tambahkan <span className="font-mono">SUPER_ADMIN_USERNAME</span> dan <span className="font-mono">SUPER_ADMIN_PASSWORD</span> di pengaturan server untuk mengaktifkan login baca saja yang aman.
-              </div>
+                {appsScriptStatus === 'needs_admin_secret' ? (
+                  <div className="rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-[#F8F9FA] dark:bg-[#1C2028] px-3 py-2 text-[11px] text-[#4B5563] dark:text-[#9CA3AF] leading-snug">
+                    URL Apps Script terdeteksi di server. Tambahkan <span className="font-mono">SUPER_ADMIN_USERNAME</span> dan <span className="font-mono">SUPER_ADMIN_PASSWORD</span> di pengaturan server agar login langsung cukup username &amp; kata sandi tanpa Google/email.
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-[#F8F9FA] dark:bg-[#1C2028] px-3 py-2 text-[11px] text-[#4B5563] dark:text-[#9CA3AF] leading-snug">
+                    Ingin login cukup dengan <strong>username &amp; kata sandi</strong> tanpa akun Google/email? Atur <span className="font-mono">APPS_SCRIPT_URL</span>, <span className="font-mono">SUPER_ADMIN_USERNAME</span>, dan <span className="font-mono">SUPER_ADMIN_PASSWORD</span> di Environment Variables / Secrets server.
+                  </div>
+                )}
+
+                {onOpenAppsScriptLogin && appsScriptStatus === 'ready' && (
+                  <button
+                    type="button"
+                    onClick={onOpenAppsScriptLogin}
+                    disabled={anyBusy}
+                    className={`${btnSecondary} w-full py-2.5`}
+                  >
+                    <Database className="h-4 w-4 text-[#C81E2B]" />
+                    <span>Masuk via Apps Script</span>
+                  </button>
+                )}
+              </>
             )}
 
             <div className="pt-4 border-t border-[#E4E7EC] dark:border-[#262B35] space-y-3 text-xs text-[#6B7280] dark:text-[#9CA3AF]">
               <PWAInstallButton variant="card" />
               <div className="space-y-1.5">
-                <p>Layanan yang diakses: Google Drive (melihat daftar spreadsheet untuk menghubungkan database secara otomatis) dan Google Sheets (membaca serta memperbarui data atas izin Anda).</p>
-                <p>Jika Google menampilkan peringatan aplikasi belum diverifikasi, pilih <strong>Lanjutan</strong> lalu lanjutkan ke aplikasi, dan pastikan kedua kotak izin Google Sheets serta Google Drive dicentang.</p>
-                <p>Kredensial tidak disimpan di penyimpanan browser dan setiap perubahan data selalu meminta konfirmasi.</p>
+                {isDirectReady ? (
+                  <p>Kredensial diverifikasi di sisi server tanpa disimpan di penyimpanan browser.</p>
+                ) : (
+                  <>
+                    <p>Layanan yang diakses: Google Drive (melihat daftar spreadsheet untuk menghubungkan database secara otomatis) dan Google Sheets (membaca serta memperbarui data atas izin Anda).</p>
+                    <p>Kredensial tidak disimpan di penyimpanan browser dan setiap perubahan data selalu meminta konfirmasi.</p>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -724,11 +843,14 @@ export function AppLoginScreen({
   error,
   onLogin,
   onBootstrap,
+  onRegister,
   onBackToSpreadsheet,
   onSignOutGoogle,
   onEnterElectionOnly,
   hasGoogleSession = true,
+  googleEmail,
   customLogoUrl,
+  onClearError,
 }: {
   spreadsheetInfo: {
     spreadsheetId: string;
@@ -743,12 +865,16 @@ export function AppLoginScreen({
   error: string | null;
   onLogin: (username: string, password: string) => void;
   onBootstrap: (namaLengkap: string, username: string, password: string) => void;
+  onRegister?: (namaLengkap: string, username: string, password: string) => void;
   onBackToSpreadsheet: () => void;
   onSignOutGoogle: () => void;
   onEnterElectionOnly?: () => void;
   hasGoogleSession?: boolean;
+  googleEmail?: string;
   customLogoUrl?: string | null;
+  onClearError?: () => void;
 }) {
+  const [mode, setMode] = useState<'login' | 'register'>('login');
   const [namaLengkap, setNamaLengkap] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -756,10 +882,28 @@ export function AppLoginScreen({
   const [showPass, setShowPass] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
 
+  const canRegister = !spreadsheetInfo.needsBootstrap && !spreadsheetInfo.isAppsScript && Boolean(onRegister) && hasGoogleSession;
+  const isRegisterMode = canRegister && mode === 'register';
+  const showNewAccountFields = spreadsheetInfo.needsBootstrap || isRegisterMode;
+
+  useEffect(() => {
+    if (!canRegister && mode === 'register') {
+      setMode('login');
+    }
+  }, [canRegister, mode]);
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     setLocalError(null);
-    if (spreadsheetInfo.needsBootstrap) {
+    if (spreadsheetInfo.needsBootstrap || isRegisterMode) {
+      if (namaLengkap.trim().length < 2) {
+        setLocalError('Nama lengkap minimal 2 karakter.');
+        return;
+      }
+      if (username.trim().length < 3 || !/^[a-zA-Z0-9._-]+$/.test(username.trim())) {
+        setLocalError('Username minimal 3 karakter (huruf, angka, titik, underscore, atau strip).');
+        return;
+      }
       if (password.length < 8) {
         setLocalError('Kata sandi minimal 8 karakter.');
         return;
@@ -768,7 +912,11 @@ export function AppLoginScreen({
         setLocalError('Konfirmasi kata sandi tidak cocok.');
         return;
       }
-      onBootstrap(namaLengkap.trim(), username.trim(), password);
+      if (spreadsheetInfo.needsBootstrap) {
+        onBootstrap(namaLengkap.trim(), username.trim(), password);
+      } else if (onRegister) {
+        onRegister(namaLengkap.trim(), username.trim(), password);
+      }
     } else {
       onLogin(username.trim(), password);
     }
@@ -780,7 +928,11 @@ export function AppLoginScreen({
         <div className="flex flex-col items-center text-center space-y-2">
           <PsiLogo variant="mark" className="h-14 w-14" customLogoUrl={customLogoUrl} />
           <h1 className="font-display text-xl font-bold text-[#111827] dark:text-[#F3F4F6]">
-            {spreadsheetInfo.needsBootstrap ? 'Buat Akun Super Admin Awal' : 'Masuk ke SIMO PSI'}
+            {spreadsheetInfo.needsBootstrap
+              ? 'Buat Akun Super Admin Awal'
+              : isRegisterMode
+                ? 'Daftar Akun SIMO PSI'
+                : 'Masuk ke SIMO PSI'}
           </h1>
           <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
             {spreadsheetInfo.title}
@@ -792,6 +944,41 @@ export function AppLoginScreen({
           </p>
         </div>
 
+        {canRegister && (
+          <div className="grid grid-cols-2 gap-1 p-1 rounded-lg bg-[#F2F4F7] dark:bg-[#1C2028] border border-[#E4E7EC] dark:border-[#262B35]">
+            <button
+              type="button"
+              onClick={() => {
+                setMode('login');
+                setLocalError(null);
+                onClearError?.();
+              }}
+              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'login'
+                  ? 'bg-white dark:bg-[#14171C] text-[#111827] dark:text-[#F3F4F6] shadow-xs'
+                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-white'
+              }`}
+            >
+              Masuk
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setMode('register');
+                setLocalError(null);
+                onClearError?.();
+              }}
+              className={`py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer ${
+                mode === 'register'
+                  ? 'bg-white dark:bg-[#14171C] text-[#111827] dark:text-[#F3F4F6] shadow-xs'
+                  : 'text-[#6B7280] dark:text-[#9CA3AF] hover:text-[#111827] dark:hover:text-white'
+              }`}
+            >
+              Daftar Akun
+            </button>
+          </div>
+        )}
+
         {(localError || error) && <ErrorBanner message={localError || error || ''} />}
 
         {spreadsheetInfo.needsBootstrap && (
@@ -800,8 +987,18 @@ export function AppLoginScreen({
           </div>
         )}
 
+        {isRegisterMode && (
+          <div className="p-3 rounded-lg bg-[#F8F9FA] dark:bg-[#1C2028] border border-[#E4E7EC] dark:border-[#262B35] text-xs text-[#4B5563] dark:text-[#D1D5DB] leading-relaxed">
+            Pendaftaran akan terhubung ke email Google{' '}
+            <strong className="font-mono text-[#111827] dark:text-[#F3F4F6] break-all">
+              {googleEmail || 'akun aktif Anda'}
+            </strong>{' '}
+            dengan peran awal <strong>Viewer (baca saja, NIK tersamar)</strong>. Super Admin dapat menaikkan peran &amp; batas wilayah Anda kapan saja.
+          </div>
+        )}
+
         <form onSubmit={handleSubmit} className="space-y-3.5">
-          {spreadsheetInfo.needsBootstrap && (
+          {showNewAccountFields && (
             <div>
               <label htmlFor="boot-name" className={labelClass}>Nama Lengkap</label>
               <input
@@ -810,7 +1007,7 @@ export function AppLoginScreen({
                 required
                 value={namaLengkap}
                 onChange={(e) => setNamaLengkap(e.target.value)}
-                placeholder="Nama Ketua / Sekretaris DPC"
+                placeholder={spreadsheetInfo.needsBootstrap ? 'Nama Ketua / Sekretaris DPC' : 'Nama lengkap Anda'}
                 className={inputClass}
               />
             </div>
@@ -825,7 +1022,7 @@ export function AppLoginScreen({
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder="admin.cikupa"
+              placeholder={isRegisterMode ? 'contoh: budi.cikupa' : 'admin.cikupa'}
               className={inputClass}
             />
           </div>
@@ -837,10 +1034,10 @@ export function AppLoginScreen({
                 id="auth-pass"
                 type={showPass ? 'text' : 'password'}
                 required
-                autoComplete={spreadsheetInfo.needsBootstrap ? 'new-password' : 'current-password'}
+                autoComplete={showNewAccountFields ? 'new-password' : 'current-password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={spreadsheetInfo.needsBootstrap ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
+                placeholder={showNewAccountFields ? 'Minimal 8 karakter' : 'Masukkan kata sandi'}
                 className={`${inputClass} pr-10`}
               />
               <button
@@ -854,7 +1051,7 @@ export function AppLoginScreen({
             </div>
           </div>
 
-          {spreadsheetInfo.needsBootstrap && (
+          {showNewAccountFields && (
             <div>
               <label htmlFor="boot-confirm" className={labelClass}>Konfirmasi Kata Sandi</label>
               <input
@@ -872,7 +1069,11 @@ export function AppLoginScreen({
 
           <button type="submit" disabled={busy} className={`${btnPrimary} w-full mt-2`}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
-            {spreadsheetInfo.needsBootstrap ? 'Simpan & Masuk sebagai Super Admin' : 'Masuk'}
+            {spreadsheetInfo.needsBootstrap
+              ? 'Simpan & Masuk sebagai Super Admin'
+              : isRegisterMode
+                ? 'Daftar & Masuk'
+                : 'Masuk'}
           </button>
         </form>
 

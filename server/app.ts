@@ -23,6 +23,11 @@ export function createApiApp(): Express {
     next();
   });
 
+  // Lightweight health check endpoint
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, timestamp: new Date().toISOString() });
+  });
+
   // Mount authenticated REST API proxy to Google Sheets
   app.use('/api', createApiRouter());
 

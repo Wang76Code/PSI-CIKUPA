@@ -104,6 +104,7 @@ export const SHEET_HEADERS: Record<string, readonly string[]> = {
     'Status Akun',
     'Terakhir Login',
     'Dibuat Pada',
+    'Email Disetujui',
   ],
   [CORE_SHEETS.PENGURUS_DPC]: [
     'ID Anggota',
@@ -311,6 +312,7 @@ export interface SafeUser {
   statusAkun: string;
   terakhirLogin: string;
   dibuatPada: string;
+  email?: string;
   version?: string;
 }
 

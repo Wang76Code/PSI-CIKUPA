@@ -24,11 +24,18 @@ interface LoginAttemptState {
 const TOKEN_PREFIX = 'simo1.';
 const MAX_CACHED_SESSIONS = 2000;
 const fallbackSessionKey = crypto.randomBytes(32);
+let warnedMissingSessionSecret = false;
 
 function getSessionSigningKey(): Buffer {
   const raw = process.env.SESSION_SECRET?.trim();
   if (raw && raw.length >= 16) {
     return crypto.createHash('sha256').update(raw, 'utf8').digest();
+  }
+  if (!warnedMissingSessionSecret && (process.env.VERCEL || process.env.NODE_ENV === 'production')) {
+    warnedMissingSessionSecret = true;
+    console.warn(
+      '[SIMO PSI] SESSION_SECRET belum disetel (minimal 16 karakter acak). Pada Vercel/serverless, sesi login akan otomatis logout saat request berpindah instance atau cold start.',
+    );
   }
   return fallbackSessionKey;
 }
@@ -126,6 +133,7 @@ function verifySignedSessionToken(token: string, expectedSpreadsheetId: string):
       statusAkun: String(u.statusAkun ?? 'Aktif'),
       terakhirLogin: String(u.terakhirLogin ?? ''),
       dibuatPada: String(u.dibuatPada ?? ''),
+      email: typeof u.email === 'string' ? u.email.trim().toLowerCase() : '',
     },
   };
 }
@@ -258,6 +266,7 @@ export function createSession(spreadsheetId: string, user: SafeUser): ServerSess
     statusAkun: user.statusAkun,
     terakhirLogin: user.terakhirLogin,
     dibuatPada: user.dibuatPada,
+    email: typeof user.email === 'string' ? user.email.trim().toLowerCase() : '',
   };
   const token = signSessionPayload({
     v: 1,
