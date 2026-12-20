@@ -242,6 +242,143 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["actorUid", "actorEmail", "actorRole", "modul", "aksi", "targetId", "ringkasan", "electionPeriodId", "createdAt"]
+    },
+    "CoordUser": {
+      "title": "CoordUser",
+      "description": "Private 10-role RBAC profile and structural/village scope for Coordination & Meeting module users.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200 },
+        "namaLengkap": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["Super Administrator", "Administrator DPC", "Ketua DPC", "Sekretaris DPC", "Bendahara DPC", "Koordinator Bidang", "Ketua DPRt", "Sekretaris DPRt", "Administrator DPRt", "Anggota"] },
+        "scopeLevel": { "type": "string", "enum": ["DPC", "DPRT", "BIDANG", "UNIT"] },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "villageCode": { "type": "string", "maxLength": 64 },
+        "villageName": { "type": "string", "maxLength": 160 },
+        "jabatan": { "type": "string", "maxLength": 160 },
+        "noTelepon": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Aktif", "Nonaktif"] },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "lastLoginAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "namaLengkap", "role", "scopeLevel", "organizationId", "villageCode", "villageName", "jabatan", "noTelepon", "status", "invitedByUid", "createdAt", "updatedAt"]
+    },
+    "CoordInvite": {
+      "title": "CoordInvite",
+      "description": "Email-based access invitation keyed by SHA-256 hex of lowercased email for Coordination module.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "email": { "type": "string", "format": "email", "minLength": 5, "maxLength": 200 },
+        "namaLengkap": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "role": { "type": "string", "enum": ["Super Administrator", "Administrator DPC", "Ketua DPC", "Sekretaris DPC", "Bendahara DPC", "Koordinator Bidang", "Ketua DPRt", "Sekretaris DPRt", "Administrator DPRt", "Anggota"] },
+        "scopeLevel": { "type": "string", "enum": ["DPC", "DPRT", "BIDANG", "UNIT"] },
+        "organizationId": { "type": "string", "maxLength": 128 },
+        "villageCode": { "type": "string", "maxLength": 64 },
+        "villageName": { "type": "string", "maxLength": 160 },
+        "jabatan": { "type": "string", "maxLength": 160 },
+        "noTelepon": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["Menunggu", "Diterima", "Dicabut"] },
+        "invitedByUid": { "type": "string", "maxLength": 128 },
+        "invitedByEmail": { "type": "string", "maxLength": 200 },
+        "claimedByUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "email", "namaLengkap", "role", "scopeLevel", "organizationId", "villageCode", "villageName", "jabatan", "noTelepon", "status", "invitedByUid", "invitedByEmail", "claimedByUid", "createdAt", "updatedAt"]
+    },
+    "CoordOrganization": {
+      "title": "CoordOrganization",
+      "description": "Configurable hierarchy node (DPC, DPRt, Divisi/Bidang, Koordinator Wilayah/Unit Kerja).",
+      "type": "object",
+      "required": ["id", "kode", "nama", "tipe", "parentId", "villageCode", "villageName", "alamatSekretariat", "noKontak", "keterangan", "status", "sortOrder", "createdAt", "updatedAt"]
+    },
+    "CoordPosition": {
+      "title": "CoordPosition",
+      "description": "Master organizational positions.",
+      "type": "object",
+      "required": ["id", "kode", "namaJabatan", "tipeOrganisasi", "levelUrutan", "atasanJabatan", "deskripsiTugas", "status", "createdAt", "updatedAt"]
+    },
+    "CoordMember": {
+      "title": "CoordMember",
+      "description": "Organizational officer/member with assignment history and village scoping.",
+      "type": "object",
+      "required": ["id", "idAnggotaSimo", "namaLengkap", "jabatanId", "jabatanNama", "organizationId", "organizationNama", "tipeOrganisasi", "villageCode", "villageName", "noKontak", "email", "atasanNama", "statusKepengurusan", "tanggalMulai", "riwayatPenugasan", "catatan", "createdAt", "updatedAt"]
+    },
+    "CoordMeetingType": {
+      "title": "CoordMeetingType",
+      "description": "Configurable meeting categories (10 official default categories).",
+      "type": "object",
+      "required": ["id", "code", "name", "level", "description", "status", "createdAt", "updatedAt"]
+    },
+    "CoordMeeting": {
+      "title": "CoordMeeting",
+      "description": "Meeting master record with soft-delete support, QR attendance token, and optional Google Sheets sync metadata.",
+      "type": "object",
+      "required": ["id", "nomorAgenda", "judul", "meetingTypeId", "meetingTypeName", "penyelenggaraId", "penyelenggaraNama", "tingkat", "villageCode", "villageName", "tanggal", "jamMulai", "jamSelesai", "lokasi", "pimpinanNama", "pimpinanUid", "moderatorNama", "notulisNama", "notulisUid", "targetHasil", "ringkasanAgenda", "status", "qrToken", "totalDiundang", "totalHadir", "isDeleted", "deletedAtStr", "deletedByEmail", "deleteReason", "sheetsSyncId", "sheetsSyncedAtStr", "createdByUid", "createdByName", "createdAt", "updatedAt"]
+    },
+    "CoordInvitation": {
+      "title": "CoordInvitation",
+      "description": "Digital meeting invitation and RSVP status.",
+      "type": "object",
+      "required": ["id", "meetingId", "meetingTitle", "meetingDate", "villageCode", "recipientUid", "recipientMemberId", "recipientName", "recipientJabatan", "recipientPhone", "recipientEmail", "statusRsvp", "catatanRsvp", "sentAtStr", "respondedAtStr", "createdAt", "updatedAt"]
+    },
+    "CoordAttendance": {
+      "title": "CoordAttendance",
+      "description": "Digital attendance record with check-in/check-out times and QR/manual mode.",
+      "type": "object",
+      "required": ["id", "meetingId", "villageCode", "participantUid", "participantMemberId", "participantName", "jabatan", "organizationNama", "statusKehadiran", "checkInTime", "checkOutTime", "metode", "keterangan", "recordedByEmail", "createdAt", "updatedAt"]
+    },
+    "CoordAgenda": {
+      "title": "CoordAgenda",
+      "description": "Meeting agenda line items.",
+      "type": "object",
+      "required": ["id", "meetingId", "villageCode", "urutan", "topik", "pembicara", "durasiMenit", "keterangan", "createdAt", "updatedAt"]
+    },
+    "CoordMinutes": {
+      "title": "CoordMinutes",
+      "description": "Digital meeting minutes (notulen) with approval workflow (keyed by meetingId).",
+      "type": "object",
+      "required": ["id", "meetingId", "villageCode", "pembukaan", "pokokPembahasan", "penyampaianLaporan", "masukanPeserta", "kesimpulan", "keputusanRingkas", "penanggungJawab", "batasWaktu", "catatanTambahan", "status", "notulisName", "disahkanOlehName", "disahkanOlehUid", "disahkanAtStr", "createdAt", "updatedAt"]
+    },
+    "CoordDecision": {
+      "title": "CoordDecision",
+      "description": "Formal meeting decisions convertible to follow-up tasks.",
+      "type": "object",
+      "required": ["id", "meetingId", "meetingTitle", "villageCode", "nomorKeputusan", "isiKeputusan", "penanggungJawab", "targetPenyelesaian", "prioritas", "convertedTaskId", "createdByEmail", "createdAt", "updatedAt"]
+    },
+    "CoordTask": {
+      "title": "CoordTask",
+      "description": "Follow-up task derived from meeting decisions with 5 statuses and overdue monitoring.",
+      "type": "object",
+      "required": ["id", "meetingId", "meetingTitle", "decisionId", "nomorKeputusan", "deskripsi", "penanggungJawab", "penanggungJawabUid", "tingkatOrganisasi", "villageCode", "villageName", "targetPenyelesaian", "prioritas", "status", "buktiUrl", "buktiCatatan", "catatanEvaluasi", "createdByEmail", "createdAt", "updatedAt"]
+    },
+    "CoordDocument": {
+      "title": "CoordDocument",
+      "description": "Meeting document attachment metadata with safe HTTPS URL (no blobs in Firestore).",
+      "type": "object",
+      "required": ["id", "meetingId", "villageCode", "namaDokumen", "kategori", "url", "deskripsi", "uploadedByEmail", "createdAt", "updatedAt"]
+    },
+    "CoordPhoto": {
+      "title": "CoordPhoto",
+      "description": "Meeting documentation photo metadata with safe HTTPS URL.",
+      "type": "object",
+      "required": ["id", "meetingId", "villageCode", "judul", "url", "keterangan", "uploadedByEmail", "createdAt", "updatedAt"]
+    },
+    "CoordAuditLog": {
+      "title": "CoordAuditLog",
+      "description": "Immutable append-only audit trail for Coordination & Meeting module operations.",
+      "type": "object",
+      "required": ["id", "module", "action", "targetId", "targetLabel", "villageCode", "summary", "actorUid", "actorEmail", "actorName", "actorRole", "createdAt"]
+    },
+    "CoordNotification": {
+      "title": "CoordNotification",
+      "description": "In-app notifications for invitations, schedule changes, tasks, deadlines, decisions, and minutes ratification.",
+      "type": "object",
+      "required": ["id", "type", "title", "message", "recipientUid", "villageCode", "meetingId", "taskId", "isReadByUids", "createdByEmail", "createdAt"]
     }
   },
   "firestore": {
@@ -284,6 +421,23 @@
     "/election_audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/ElectionAuditLog" },
       "description": "Append-only immutable audit log for election module changes."
-    }
+    },
+    "/coord_users/{userId}": { "schema": { "$ref": "#/entities/CoordUser" }, "description": "Coordination module RBAC users." },
+    "/coord_invites/{inviteId}": { "schema": { "$ref": "#/entities/CoordInvite" }, "description": "Coordination module email invites." },
+    "/coord_organizations/{orgId}": { "schema": { "$ref": "#/entities/CoordOrganization" }, "description": "Organization hierarchy nodes." },
+    "/coord_positions/{posId}": { "schema": { "$ref": "#/entities/CoordPosition" }, "description": "Organizational positions." },
+    "/coord_members/{memberId}": { "schema": { "$ref": "#/entities/CoordMember" }, "description": "Organizational members and assignment history." },
+    "/coord_meeting_types/{typeId}": { "schema": { "$ref": "#/entities/CoordMeetingType" }, "description": "Meeting categories." },
+    "/coord_meetings/{meetingId}": { "schema": { "$ref": "#/entities/CoordMeeting" }, "description": "Meetings with soft-delete and QR token." },
+    "/coord_invitations/{invId}": { "schema": { "$ref": "#/entities/CoordInvitation" }, "description": "Digital invitations and RSVP." },
+    "/coord_attendance/{attId}": { "schema": { "$ref": "#/entities/CoordAttendance" }, "description": "Meeting attendance check-in/out." },
+    "/coord_agendas/{agendaId}": { "schema": { "$ref": "#/entities/CoordAgenda" }, "description": "Meeting agenda items." },
+    "/coord_minutes/{minutesId}": { "schema": { "$ref": "#/entities/CoordMinutes" }, "description": "Meeting minutes and approval status." },
+    "/coord_decisions/{decisionId}": { "schema": { "$ref": "#/entities/CoordDecision" }, "description": "Meeting decisions." },
+    "/coord_tasks/{taskId}": { "schema": { "$ref": "#/entities/CoordTask" }, "description": "Follow-up tasks from decisions." },
+    "/coord_documents/{docId}": { "schema": { "$ref": "#/entities/CoordDocument" }, "description": "Meeting document link metadata." },
+    "/coord_photos/{photoId}": { "schema": { "$ref": "#/entities/CoordPhoto" }, "description": "Meeting photo link metadata." },
+    "/coord_audit_logs/{logId}": { "schema": { "$ref": "#/entities/CoordAuditLog" }, "description": "Immutable coordination audit logs." },
+    "/coord_notifications/{notifId}": { "schema": { "$ref": "#/entities/CoordNotification" }, "description": "In-app coordination notifications." }
   }
 }

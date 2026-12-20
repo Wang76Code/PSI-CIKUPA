@@ -112,7 +112,7 @@ function verifySignedSessionToken(token: string, expectedSpreadsheetId: string):
 
   const u = p.u as Partial<SafeUser>;
   if (typeof u.username !== 'string' || !u.username.trim()) return null;
-  if (typeof u.statusAkun === 'string' && u.statusAkun.toLowerCase() !== 'aktif') return null;
+  if (typeof u.statusAkun === 'string' && u.statusAkun.trim().toLowerCase() !== 'aktif') return null;
   if (revokedTokens.has(p.jti)) return null;
   const revokedAt = revokedUsers.get(userRevocationKey(p.sid, u.username));
   if (revokedAt !== undefined && p.iat < revokedAt) return null;

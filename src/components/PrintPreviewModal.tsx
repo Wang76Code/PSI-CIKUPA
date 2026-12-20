@@ -47,8 +47,10 @@ export function PrintPreviewModal({
       ? doc.title
       : doc.kind === 'member-card'
         ? `Kartu Tanda Anggota · ${doc.member.namaLengkap}`
-        : doc.kind === 'member-profile'
-          ? `Profil Anggota · ${doc.member.namaLengkap}`
+      : doc.kind === 'member-profile'
+        ? `Profil Anggota · ${doc.member.namaLengkap}`
+        : doc.kind === 'coord-minutes'
+          ? `Notulen Rapat · ${doc.meeting.judul}`
           : `Notulen Rapat · ${doc.rapat.judulRapat}`;
 
   const handlePrint = async () => {
@@ -73,7 +75,7 @@ export function PrintPreviewModal({
       const source =
         doc.kind === 'table' || doc.kind === 'org-structure'
           ? doc.logSource || 'LAPORAN'
-          : doc.kind === 'rapat-notulen'
+          : doc.kind === 'rapat-notulen' || doc.kind === 'coord-minutes'
             ? 'RAPAT'
             : 'ANGGOTA';
       if (sheetsConnected) {
@@ -381,6 +383,104 @@ export function PrintPreviewModal({
                     <p className="border-t border-[#111827] pt-1 font-semibold">
                       {doc.rapat.penanggungJawab ? `${doc.rapat.penanggungJawab} / Notulis` : 'Pimpinan Rapat / Sekretaris'}
                     </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            {doc.kind === 'coord-minutes' && (
+              <>
+                <OfficialLetterhead
+                  title="NOTULEN & HASIL KEPUTUSAN RAPAT"
+                  subtitle={`${doc.meeting.nomorAgenda} · ${doc.meeting.judul}`}
+                  customLogoUrl={customLogoUrl}
+                  forceLight
+                />
+                <table className="w-full text-xs border-collapse border border-[#D0D5DD] mb-5">
+                  <tbody>
+                    <tr>
+                      <th className="bg-[#F8F9FA] text-[#374151] font-semibold px-3 py-2 border border-[#D0D5DD] text-left w-32">No. Agenda</th>
+                      <td className="px-3 py-2 border border-[#D0D5DD] font-mono">{doc.meeting.nomorAgenda}</td>
+                      <th className="bg-[#F8F9FA] text-[#374151] font-semibold px-3 py-2 border border-[#D0D5DD] text-left w-32">Status</th>
+                      <td className="px-3 py-2 border border-[#D0D5DD] font-semibold">{doc.minutes.status}</td>
+                    </tr>
+                    <tr>
+                      <th className="bg-[#F8F9FA] text-[#374151] font-semibold px-3 py-2 border border-[#D0D5DD] text-left">Tanggal / Waktu</th>
+                      <td className="px-3 py-2 border border-[#D0D5DD]">{formatIndonesianDate(doc.meeting.tanggal)} · {doc.meeting.jamMulai} WIB</td>
+                      <th className="bg-[#F8F9FA] text-[#374151] font-semibold px-3 py-2 border border-[#D0D5DD] text-left">Lokasi</th>
+                      <td className="px-3 py-2 border border-[#D0D5DD]">{doc.meeting.lokasi}</td>
+                    </tr>
+                    <tr>
+                      <th className="bg-[#F8F9FA] text-[#374151] font-semibold px-3 py-2 border border-[#D0D5DD] text-left">Pimpinan</th>
+                      <td className="px-3 py-2 border border-[#D0D5DD]">{doc.meeting.pimpinanNama || '—'}</td>
+                      <th className="bg-[#F8F9FA] text-[#374151] font-semibold px-3 py-2 border border-[#D0D5DD] text-left">Notulis</th>
+                      <td className="px-3 py-2 border border-[#D0D5DD]">{doc.minutes.notulisName || doc.meeting.notulisNama || '—'}</td>
+                    </tr>
+                  </tbody>
+                </table>
+                <div className="space-y-4 text-sm">
+                  {([
+                    ['I. Pembukaan', doc.minutes.pembukaan],
+                    ['II. Pokok Pembahasan', doc.minutes.pokokPembahasan],
+                    ['III. Penyampaian Laporan', doc.minutes.penyampaianLaporan],
+                    ['IV. Masukan Peserta', doc.minutes.masukanPeserta],
+                    ['V. Kesimpulan', doc.minutes.kesimpulan],
+                    ['VI. Keputusan Rapat', doc.minutes.keputusanRingkas],
+                    ['VII. Penanggung Jawab Utama', doc.minutes.penanggungJawab],
+                    ['VIII. Catatan Tambahan', doc.minutes.catatanTambahan],
+                  ] as Array<[string, string]>).map(([secTitle, secBody]) => (
+                    <section key={secTitle}>
+                      <h3 className="font-display text-xs font-bold text-[#C81E2B] pb-1 mb-1.5 border-b border-[#E4E7EC]">
+                        {secTitle}
+                      </h3>
+                      <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#111827]">{secBody || '—'}</p>
+                    </section>
+                  ))}
+                </div>
+                {doc.decisions && doc.decisions.length > 0 && (
+                  <div className="mt-5">
+                    <h3 className="font-display text-xs font-bold text-[#C81E2B] pb-1 mb-2 border-b border-[#E4E7EC]">
+                      IX. Daftar Keputusan & Target Penyelesaian
+                    </h3>
+                    <table className="w-full text-xs border-collapse border border-[#D0D5DD]">
+                      <thead>
+                        <tr className="bg-[#C81E2B] text-white">
+                          <th className="px-2 py-1.5 border text-left">Nomor</th>
+                          <th className="px-2 py-1.5 border text-left">Keputusan</th>
+                          <th className="px-2 py-1.5 border text-left">PJ</th>
+                          <th className="px-2 py-1.5 border text-left">Target</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {doc.decisions.map((d) => (
+                          <tr key={d.id}>
+                            <td className="px-2 py-1.5 border font-mono">{d.nomorKeputusan}</td>
+                            <td className="px-2 py-1.5 border">{d.isiKeputusan}</td>
+                            <td className="px-2 py-1.5 border">{d.penanggungJawab || '—'}</td>
+                            <td className="px-2 py-1.5 border font-mono">{d.targetPenyelesaian || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                <div className="mt-10 flex items-end justify-between text-xs text-center text-[#111827]">
+                  <div className="w-48">
+                    <p className="font-semibold">Notulis Rapat,</p>
+                    <div className="h-14" />
+                    <p className="border-t border-[#111827] pt-1 font-semibold">{doc.minutes.notulisName || doc.meeting.notulisNama || 'Notulis'}</p>
+                  </div>
+                  {doc.qrDataUrl && (
+                    <div className="flex flex-col items-center">
+                      <img src={doc.qrDataUrl} alt="QR Absensi" className="w-20 h-20" />
+                      <span className="text-[10px] text-[#6B7280]">QR Absensi</span>
+                    </div>
+                  )}
+                  <div className="w-52">
+                    <p>Cikupa, {todayLong}</p>
+                    <p className="font-semibold">Pimpinan Rapat / Pengesah,</p>
+                    <div className="h-14" />
+                    <p className="border-t border-[#111827] pt-1 font-semibold">{doc.minutes.disahkanOlehName || doc.meeting.pimpinanNama || 'Pimpinan Rapat'}</p>
                   </div>
                 </div>
               </>

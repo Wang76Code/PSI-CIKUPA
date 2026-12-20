@@ -14,6 +14,8 @@ export const FIREBASE_DATABASE_ID = String(firebaseConfig.firestoreDatabaseId ??
 export const GOOGLE_CLOUD_PROJECT_NUMBER = String(firebaseConfig.messagingSenderId ?? '').trim();
 
 export const SCOPES = [
+  'openid',
+  'https://www.googleapis.com/auth/userinfo.email',
   'https://www.googleapis.com/auth/spreadsheets',
   'https://www.googleapis.com/auth/drive',
 ] as const;

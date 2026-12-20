@@ -853,5 +853,1040 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if false;
     }
+
+    // =========================================================================
+    // SISTEM INFORMASI KOORDINASI DAN KONSOLIDASI PSI DPC CIKUPA (coord_*)
+    // =========================================================================
+    function isValidCoordRole(role) {
+      return role in [
+        'Super Administrator',
+        'Administrator DPC',
+        'Ketua DPC',
+        'Sekretaris DPC',
+        'Bendahara DPC',
+        'Koordinator Bidang',
+        'Ketua DPRt',
+        'Sekretaris DPRt',
+        'Administrator DPRt',
+        'Anggota'
+      ];
+    }
+
+    function isValidCoordScopeLevel(lvl) {
+      return lvl in ['DPC', 'DPRT', 'BIDANG', 'UNIT'];
+    }
+
+    function isValidOrgType(t) {
+      return t in [
+        'DPC',
+        'DPRt',
+        'Divisi / Bidang',
+        'Koordinator Wilayah / Unit Kerja',
+        'Anggota & Pelaksana'
+      ];
+    }
+
+    function isValidMeetingLevel(lvl) {
+      return lvl in ['DPC', 'DPC & DPRt', 'DPRt', 'Divisi / Bidang', 'Unit Kerja'];
+    }
+
+    function isValidMeetingStatus(s) {
+      return s in ['Terjadwal', 'Berlangsung', 'Selesai', 'Ditunda', 'Dibatalkan'];
+    }
+
+    function isValidRsvpStatus(s) {
+      return s in ['Menunggu', 'Konfirmasi Hadir', 'Izin', 'Berhalangan'];
+    }
+
+    function isValidAttendanceStatus(s) {
+      return s in ['Hadir', 'Izin', 'Sakit', 'Tidak hadir', 'Terlambat'];
+    }
+
+    function isValidMinutesStatus(s) {
+      return s in ['Draf', 'Menunggu Pengesahan', 'Disahkan'];
+    }
+
+    function isValidTaskStatus(s) {
+      return s in ['Belum dikerjakan', 'Sedang dikerjakan', 'Dalam evaluasi', 'Selesai', 'Ditunda'];
+    }
+
+    function isValidTaskPriority(p) {
+      return p in ['Rendah', 'Sedang', 'Tinggi', 'Mendesak'];
+    }
+
+    function isSafeHttpUrl(url) {
+      return url is string
+        && url.size() >= 8
+        && url.size() <= 500
+        && (url.matches('^https://.*') || url.matches('^http://.*'));
+    }
+
+    function isOptionalSafeHttpUrl(url) {
+      return url is string && (url.size() == 0 || isSafeHttpUrl(url));
+    }
+
+    function hasCoordUserDoc() {
+      return exists(/databases/$(database)/documents/coord_users/$(request.auth.uid));
+    }
+
+    function coordUserData() {
+      return get(/databases/$(database)/documents/coord_users/$(request.auth.uid)).data;
+    }
+
+    function isCoordActive() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc() && coordUserData().status == 'Aktif');
+    }
+
+    function isCoordSuperAdmin() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc()
+            && coordUserData().status == 'Aktif'
+            && coordUserData().role == 'Super Administrator');
+    }
+
+    function isCoordDpcManager() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc()
+            && coordUserData().status == 'Aktif'
+            && coordUserData().role in ['Super Administrator', 'Administrator DPC', 'Ketua DPC', 'Sekretaris DPC']);
+    }
+
+    function isCoordDpcWide() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc()
+            && coordUserData().status == 'Aktif'
+            && coordUserData().role in [
+              'Super Administrator',
+              'Administrator DPC',
+              'Ketua DPC',
+              'Sekretaris DPC',
+              'Bendahara DPC',
+              'Koordinator Bidang'
+            ]);
+    }
+
+    function isCoordUserAdmin() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc()
+            && coordUserData().status == 'Aktif'
+            && coordUserData().role in ['Super Administrator', 'Administrator DPC']);
+    }
+
+    function isCoordMeetingWriter() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc()
+            && coordUserData().status == 'Aktif'
+            && coordUserData().role in [
+              'Super Administrator',
+              'Administrator DPC',
+              'Ketua DPC',
+              'Sekretaris DPC',
+              'Koordinator Bidang',
+              'Ketua DPRt',
+              'Sekretaris DPRt',
+              'Administrator DPRt'
+            ]);
+    }
+
+    function isCoordMinutesApprover() {
+      return isBootstrapAdmin()
+        || (hasCoordUserDoc()
+            && coordUserData().status == 'Aktif'
+            && coordUserData().role in ['Super Administrator', 'Ketua DPC', 'Sekretaris DPC', 'Ketua DPRt']);
+    }
+
+    function myCoordVillage() {
+      return hasCoordUserDoc() ? coordUserData().villageCode : '';
+    }
+
+    function canReadCoordVillage(villageCode) {
+      return isCoordDpcWide()
+        || (isCoordActive() && (villageCode == '' || villageCode == myCoordVillage()));
+    }
+
+    function canWriteCoordVillage(villageCode) {
+      return isCoordDpcManager()
+        || (isCoordMeetingWriter() && villageCode != '' && villageCode == myCoordVillage());
+    }
+
+    // Check if an existing election_users admin can self-bootstrap into coord_users
+    function isElectionAdminUser() {
+      return exists(/databases/$(database)/documents/election_users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/election_users/$(request.auth.uid)).data.status == 'Aktif'
+        && get(/databases/$(database)/documents/election_users/$(request.auth.uid)).data.role in ['SUPER ADMINISTRATOR', 'ADMINISTRATOR PARTAI'];
+    }
+
+    function isValidCoordUser(data) {
+      return data.keys().hasAll([
+          'uid', 'email', 'namaLengkap', 'role', 'scopeLevel',
+          'organizationId', 'villageCode', 'villageName', 'jabatan', 'noTelepon',
+          'status', 'invitedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'email', 'namaLengkap', 'role', 'scopeLevel',
+          'organizationId', 'villageCode', 'villageName', 'jabatan', 'noTelepon',
+          'status', 'invitedByUid', 'inviteId', 'lastLoginAt', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && isValidEmail(data.email)
+        && isNonEmptyStr(data.namaLengkap, 2, 160)
+        && isValidCoordRole(data.role)
+        && isValidCoordScopeLevel(data.scopeLevel)
+        && isOptionalStr(data.organizationId, 128)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.villageName, 160)
+        && isOptionalStr(data.jabatan, 160)
+        && isOptionalStr(data.noTelepon, 32)
+        && isValidActiveStatus(data.status)
+        && isOptionalStr(data.invitedByUid, 128);
+    }
+
+    match /coord_users/{userId} {
+      allow get: if isVerified() && isValidId(userId)
+        && (isOwner(userId) || isCoordDpcManager() || (isCoordActive() && resource.data.villageCode == myCoordVillage()));
+
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && resource.data.villageCode == myCoordVillage()));
+
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidCoordUser(incoming())
+        && hasCreateTimestamps(incoming())
+        && incoming().uid == userId
+        && (
+          // Bootstrap Super Admin self-activation
+          (isOwner(userId) && isBootstrapAdmin()
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().role == 'Super Administrator'
+            && incoming().scopeLevel == 'DPC'
+            && incoming().status == 'Aktif')
+          // Election Super Admin/Admin self-activation into Coord module
+          || (isOwner(userId) && isElectionAdminUser()
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().role == 'Super Administrator'
+            && incoming().scopeLevel == 'DPC'
+            && incoming().status == 'Aktif')
+          // Claim pre-registered invite verified directly against coord_invites
+          || (isOwner(userId)
+            && incoming().email.lower() == request.auth.token.email.lower()
+            && incoming().inviteId is string
+            && isValidId(incoming().inviteId)
+            && exists(/databases/$(database)/documents/coord_invites/$(incoming().inviteId))
+            && get(/databases/$(database)/documents/coord_invites/$(incoming().inviteId)).data.status == 'Menunggu'
+            && get(/databases/$(database)/documents/coord_invites/$(incoming().inviteId)).data.email.lower() == request.auth.token.email.lower()
+            && get(/databases/$(database)/documents/coord_invites/$(incoming().inviteId)).data.role == incoming().role
+            && get(/databases/$(database)/documents/coord_invites/$(incoming().inviteId)).data.scopeLevel == incoming().scopeLevel
+            && get(/databases/$(database)/documents/coord_invites/$(incoming().inviteId)).data.villageCode == incoming().villageCode
+            && incoming().status == 'Aktif')
+          // User Admin direct creation
+          || isCoordUserAdmin()
+        );
+
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidCoordUser(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isCoordUserAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'role', 'scopeLevel', 'organizationId',
+              'villageCode', 'villageName', 'jabatan', 'noTelepon',
+              'status', 'updatedAt'
+            ]))
+          || (isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().scopeLevel == existing().scopeLevel
+            && incoming().villageCode == existing().villageCode
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'noTelepon', 'lastLoginAt', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isVerified() && isValidId(userId) && isCoordSuperAdmin() && userId != request.auth.uid;
+    }
+
+    function isValidCoordInvite(data) {
+      return data.keys().hasAll([
+          'id', 'email', 'namaLengkap', 'role', 'scopeLevel',
+          'organizationId', 'villageCode', 'villageName', 'jabatan', 'noTelepon',
+          'status', 'invitedByUid', 'invitedByEmail', 'claimedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'email', 'namaLengkap', 'role', 'scopeLevel',
+          'organizationId', 'villageCode', 'villageName', 'jabatan', 'noTelepon',
+          'status', 'invitedByUid', 'invitedByEmail', 'claimedByUid',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidEmail(data.email)
+        && isNonEmptyStr(data.namaLengkap, 2, 160)
+        && isValidCoordRole(data.role)
+        && isValidCoordScopeLevel(data.scopeLevel)
+        && isOptionalStr(data.organizationId, 128)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.villageName, 160)
+        && isOptionalStr(data.jabatan, 160)
+        && isOptionalStr(data.noTelepon, 32)
+        && data.status in ['Menunggu', 'Diterima', 'Dicabut']
+        && isOptionalStr(data.invitedByUid, 128)
+        && isOptionalStr(data.invitedByEmail, 200)
+        && isOptionalStr(data.claimedByUid, 128);
+    }
+
+    match /coord_invites/{inviteId} {
+      allow get: if isVerified() && isValidId(inviteId)
+        && (isCoordUserAdmin()
+            || (resource != null && resource.data.email.lower() == request.auth.token.email.lower()));
+
+      allow list: if isVerified() && isCoordUserAdmin();
+
+      allow create: if isVerified()
+        && isValidId(inviteId)
+        && isValidCoordInvite(incoming())
+        && hasCreateTimestamps(incoming())
+        && incoming().id == inviteId
+        && isCoordUserAdmin();
+
+      allow update: if isVerified()
+        && isValidId(inviteId)
+        && isValidCoordInvite(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && (
+          (isCoordUserAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'namaLengkap', 'role', 'scopeLevel', 'organizationId',
+              'villageCode', 'villageName', 'jabatan', 'noTelepon',
+              'status', 'invitedByUid', 'invitedByEmail', 'claimedByUid', 'updatedAt'
+            ]))
+          || (existing().status == 'Menunggu'
+            && existing().email.lower() == request.auth.token.email.lower()
+            && incoming().status == 'Diterima'
+            && incoming().claimedByUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'claimedByUid', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/coord_users/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/coord_users/$(request.auth.uid)).data.inviteId == inviteId)
+        );
+
+      allow delete: if isVerified() && isValidId(inviteId) && isCoordSuperAdmin();
+    }
+
+    function isValidCoordOrg(data) {
+      return data.keys().hasAll([
+          'id', 'kode', 'nama', 'tipe', 'parentId', 'villageCode', 'villageName',
+          'alamatSekretariat', 'noKontak', 'keterangan', 'status', 'sortOrder',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kode', 'nama', 'tipe', 'parentId', 'villageCode', 'villageName',
+          'alamatSekretariat', 'noKontak', 'keterangan', 'status', 'sortOrder',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidCode(data.kode)
+        && isNonEmptyStr(data.nama, 2, 160)
+        && isValidOrgType(data.tipe)
+        && isOptionalStr(data.parentId, 128)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.villageName, 160)
+        && isOptionalStr(data.alamatSekretariat, 300)
+        && isOptionalStr(data.noKontak, 32)
+        && isOptionalStr(data.keterangan, 1000)
+        && isValidActiveStatus(data.status)
+        && isIntInRange(data.sortOrder, 0, 10000);
+    }
+
+    match /coord_organizations/{orgId} {
+      allow get: if isVerified() && isValidId(orgId) && isCoordActive();
+      allow list: if isVerified() && isCoordActive();
+      allow create: if isVerified() && isValidId(orgId) && isValidCoordOrg(incoming()) && hasCreateTimestamps(incoming()) && isCoordDpcManager();
+      allow update: if isVerified() && isValidId(orgId) && isValidCoordOrg(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && (isCoordDpcManager() || (isCoordMeetingWriter() && existing().villageCode != '' && existing().villageCode == myCoordVillage()))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kode', 'nama', 'tipe', 'parentId', 'villageCode', 'villageName',
+          'alamatSekretariat', 'noKontak', 'keterangan', 'status', 'sortOrder', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(orgId) && isCoordSuperAdmin();
+    }
+
+    function isValidCoordPosition(data) {
+      return data.keys().hasAll([
+          'id', 'kode', 'namaJabatan', 'tipeOrganisasi', 'levelUrutan',
+          'atasanJabatan', 'deskripsiTugas', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kode', 'namaJabatan', 'tipeOrganisasi', 'levelUrutan',
+          'atasanJabatan', 'deskripsiTugas', 'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidCode(data.kode)
+        && isNonEmptyStr(data.namaJabatan, 2, 160)
+        && isValidOrgType(data.tipeOrganisasi)
+        && isIntInRange(data.levelUrutan, 1, 500)
+        && isOptionalStr(data.atasanJabatan, 160)
+        && isOptionalStr(data.deskripsiTugas, 1000)
+        && isValidActiveStatus(data.status);
+    }
+
+    match /coord_positions/{posId} {
+      allow get: if isVerified() && isValidId(posId) && isCoordActive();
+      allow list: if isVerified() && isCoordActive();
+      allow create: if isVerified() && isValidId(posId) && isValidCoordPosition(incoming()) && hasCreateTimestamps(incoming()) && isCoordDpcManager();
+      allow update: if isVerified() && isValidId(posId) && isValidCoordPosition(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && isCoordDpcManager()
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'kode', 'namaJabatan', 'tipeOrganisasi', 'levelUrutan',
+          'atasanJabatan', 'deskripsiTugas', 'status', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(posId) && isCoordSuperAdmin();
+    }
+
+    function isValidCoordMember(data) {
+      return data.keys().hasAll([
+          'id', 'idAnggotaSimo', 'namaLengkap', 'jabatanId', 'jabatanNama',
+          'organizationId', 'organizationNama', 'tipeOrganisasi',
+          'villageCode', 'villageName', 'noKontak', 'email', 'atasanNama',
+          'statusKepengurusan', 'tanggalMulai', 'riwayatPenugasan', 'catatan',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'idAnggotaSimo', 'namaLengkap', 'jabatanId', 'jabatanNama',
+          'organizationId', 'organizationNama', 'tipeOrganisasi',
+          'villageCode', 'villageName', 'noKontak', 'email', 'atasanNama',
+          'statusKepengurusan', 'tanggalMulai', 'riwayatPenugasan', 'catatan',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isOptionalStr(data.idAnggotaSimo, 64)
+        && isNonEmptyStr(data.namaLengkap, 2, 160)
+        && isOptionalStr(data.jabatanId, 128)
+        && isNonEmptyStr(data.jabatanNama, 1, 160)
+        && isOptionalStr(data.organizationId, 128)
+        && isNonEmptyStr(data.organizationNama, 1, 160)
+        && isValidOrgType(data.tipeOrganisasi)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.villageName, 160)
+        && isOptionalStr(data.noKontak, 32)
+        && isOptionalStr(data.email, 200)
+        && isOptionalStr(data.atasanNama, 160)
+        && isValidActiveStatus(data.statusKepengurusan)
+        && isValidDateOrEmpty(data.tanggalMulai)
+        && data.riwayatPenugasan is list
+        && data.riwayatPenugasan.size() <= 30
+        && isOptionalStr(data.catatan, 1000);
+    }
+
+    match /coord_members/{memberId} {
+      allow get: if isVerified() && isValidId(memberId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && resource.data.villageCode == myCoordVillage()));
+      allow create: if isVerified() && isValidId(memberId) && isValidCoordMember(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(memberId) && isValidCoordMember(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && canWriteCoordVillage(existing().villageCode)
+        && canWriteCoordVillage(incoming().villageCode)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'idAnggotaSimo', 'namaLengkap', 'jabatanId', 'jabatanNama',
+          'organizationId', 'organizationNama', 'tipeOrganisasi',
+          'villageCode', 'villageName', 'noKontak', 'email', 'atasanNama',
+          'statusKepengurusan', 'tanggalMulai', 'riwayatPenugasan', 'catatan', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(memberId) && isCoordDpcManager();
+    }
+
+    function isValidMeetingType(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'level', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'level', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidCode(data.code)
+        && isNonEmptyStr(data.name, 2, 160)
+        && isValidCoordScopeLevel(data.level)
+        && isOptionalStr(data.description, 600)
+        && isValidActiveStatus(data.status);
+    }
+
+    match /coord_meeting_types/{typeId} {
+      allow get: if isVerified() && isValidId(typeId) && isCoordActive();
+      allow list: if isVerified() && isCoordActive();
+      allow create: if isVerified() && isValidId(typeId) && isValidMeetingType(incoming()) && hasCreateTimestamps(incoming()) && isCoordDpcManager();
+      allow update: if isVerified() && isValidId(typeId) && isValidMeetingType(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && isCoordDpcManager()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['code', 'name', 'level', 'description', 'status', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(typeId) && isCoordSuperAdmin();
+    }
+
+    function isValidMeeting(data) {
+      return data.keys().hasAll([
+          'id', 'nomorAgenda', 'judul', 'meetingTypeId', 'meetingTypeName',
+          'penyelenggaraId', 'penyelenggaraNama', 'tingkat', 'villageCode', 'villageName',
+          'tanggal', 'jamMulai', 'jamSelesai', 'lokasi',
+          'pimpinanNama', 'pimpinanUid', 'moderatorNama', 'notulisNama', 'notulisUid',
+          'targetHasil', 'ringkasanAgenda', 'status', 'qrToken',
+          'totalDiundang', 'totalHadir',
+          'isDeleted', 'deletedAtStr', 'deletedByEmail', 'deleteReason',
+          'sheetsSyncId', 'sheetsSyncedAtStr',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'nomorAgenda', 'judul', 'meetingTypeId', 'meetingTypeName',
+          'penyelenggaraId', 'penyelenggaraNama', 'tingkat', 'villageCode', 'villageName',
+          'tanggal', 'jamMulai', 'jamSelesai', 'lokasi',
+          'pimpinanNama', 'pimpinanUid', 'moderatorNama', 'notulisNama', 'notulisUid',
+          'targetHasil', 'ringkasanAgenda', 'status', 'qrToken',
+          'totalDiundang', 'totalHadir',
+          'isDeleted', 'deletedAtStr', 'deletedByEmail', 'deleteReason',
+          'sheetsSyncId', 'sheetsSyncedAtStr',
+          'createdByUid', 'createdByName', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isNonEmptyStr(data.nomorAgenda, 3, 120)
+        && isNonEmptyStr(data.judul, 3, 220)
+        && isOptionalStr(data.meetingTypeId, 128)
+        && isNonEmptyStr(data.meetingTypeName, 2, 160)
+        && isOptionalStr(data.penyelenggaraId, 128)
+        && isNonEmptyStr(data.penyelenggaraNama, 2, 160)
+        && isValidMeetingLevel(data.tingkat)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.villageName, 160)
+        && isValidDateOrEmpty(data.tanggal)
+        && isOptionalStr(data.jamMulai, 16)
+        && isOptionalStr(data.jamSelesai, 16)
+        && isNonEmptyStr(data.lokasi, 2, 300)
+        && isOptionalStr(data.pimpinanNama, 160)
+        && isOptionalStr(data.pimpinanUid, 128)
+        && isOptionalStr(data.moderatorNama, 160)
+        && isOptionalStr(data.notulisNama, 160)
+        && isOptionalStr(data.notulisUid, 128)
+        && isOptionalStr(data.targetHasil, 1500)
+        && isOptionalStr(data.ringkasanAgenda, 2000)
+        && isValidMeetingStatus(data.status)
+        && isNonEmptyStr(data.qrToken, 8, 64)
+        && isIntInRange(data.totalDiundang, 0, 5000)
+        && isIntInRange(data.totalHadir, 0, 5000)
+        && data.isDeleted is bool
+        && isOptionalStr(data.deletedAtStr, 64)
+        && isOptionalStr(data.deletedByEmail, 200)
+        && isOptionalStr(data.deleteReason, 500)
+        && isOptionalStr(data.sheetsSyncId, 128)
+        && isOptionalStr(data.sheetsSyncedAtStr, 64)
+        && isValidId(data.createdByUid)
+        && isNonEmptyStr(data.createdByName, 1, 160);
+    }
+
+    match /coord_meetings/{meetingId} {
+      allow get: if isVerified() && isValidId(meetingId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+
+      allow create: if isVerified()
+        && isValidId(meetingId)
+        && isValidMeeting(incoming())
+        && hasCreateTimestamps(incoming())
+        && incoming().id == meetingId
+        && incoming().isDeleted == false
+        && incoming().createdByUid == request.auth.uid
+        && canWriteCoordVillage(incoming().villageCode);
+
+      allow update: if isVerified()
+        && isValidId(meetingId)
+        && isValidMeeting(incoming())
+        && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Standard edit by authorized writer in scope (no delete/restore flags)
+          (canWriteCoordVillage(existing().villageCode)
+            && incoming().isDeleted == existing().isDeleted
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'judul', 'meetingTypeId', 'meetingTypeName', 'penyelenggaraId', 'penyelenggaraNama',
+              'tingkat', 'villageCode', 'villageName', 'tanggal', 'jamMulai', 'jamSelesai', 'lokasi',
+              'pimpinanNama', 'pimpinanUid', 'moderatorNama', 'notulisNama', 'notulisUid',
+              'targetHasil', 'ringkasanAgenda', 'status', 'totalDiundang', 'totalHadir',
+              'sheetsSyncId', 'sheetsSyncedAtStr', 'updatedAt'
+            ]))
+          // Soft delete by DPC manager
+          || (isCoordDpcManager()
+            && incoming().isDeleted == true
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'isDeleted', 'deletedAtStr', 'deletedByEmail', 'deleteReason', 'updatedAt'
+            ]))
+          // Restore by Super Admin
+          || (isCoordSuperAdmin()
+            && incoming().isDeleted == false
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'isDeleted', 'deletedAtStr', 'deletedByEmail', 'deleteReason', 'updatedAt'
+            ]))
+          // Counter update during self check-in
+          || (isCoordActive()
+            && incoming().totalHadir >= existing().totalHadir
+            && incoming().diff(existing()).affectedKeys().hasOnly(['totalHadir', 'updatedAt']))
+        );
+
+      allow delete: if isVerified() && isValidId(meetingId) && isCoordSuperAdmin();
+    }
+
+    function isValidInvitation(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'meetingTitle', 'meetingDate', 'villageCode',
+          'recipientUid', 'recipientMemberId', 'recipientName', 'recipientJabatan',
+          'recipientPhone', 'recipientEmail', 'statusRsvp', 'catatanRsvp',
+          'sentAtStr', 'respondedAtStr', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'meetingTitle', 'meetingDate', 'villageCode',
+          'recipientUid', 'recipientMemberId', 'recipientName', 'recipientJabatan',
+          'recipientPhone', 'recipientEmail', 'statusRsvp', 'catatanRsvp',
+          'sentAtStr', 'respondedAtStr', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isNonEmptyStr(data.meetingTitle, 1, 220)
+        && isValidDateOrEmpty(data.meetingDate)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.recipientUid, 128)
+        && isOptionalStr(data.recipientMemberId, 128)
+        && isNonEmptyStr(data.recipientName, 1, 160)
+        && isOptionalStr(data.recipientJabatan, 160)
+        && isOptionalStr(data.recipientPhone, 32)
+        && isOptionalStr(data.recipientEmail, 200)
+        && isValidRsvpStatus(data.statusRsvp)
+        && isOptionalStr(data.catatanRsvp, 600)
+        && isOptionalStr(data.sentAtStr, 64)
+        && isOptionalStr(data.respondedAtStr, 64);
+    }
+
+    match /coord_invitations/{invId} {
+      allow get: if isVerified() && isValidId(invId)
+        && (canReadCoordVillage(resource.data.villageCode) || resource.data.recipientUid == request.auth.uid);
+      allow list: if isVerified()
+        && (isCoordDpcWide()
+            || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage() || resource.data.recipientUid == request.auth.uid)));
+      allow create: if isVerified() && isValidId(invId) && isValidInvitation(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(invId) && isValidInvitation(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().meetingId == existing().meetingId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (canWriteCoordVillage(existing().villageCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['statusRsvp', 'catatanRsvp', 'respondedAtStr', 'recipientPhone', 'recipientEmail', 'updatedAt']))
+          || (isCoordActive()
+            && (existing().recipientUid == request.auth.uid || existing().recipientEmail.lower() == request.auth.token.email.lower())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['statusRsvp', 'catatanRsvp', 'respondedAtStr', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isValidId(invId) && canWriteCoordVillage(resource.data.villageCode);
+    }
+
+    function isValidAttendance(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'villageCode', 'participantUid', 'participantMemberId',
+          'participantName', 'jabatan', 'organizationNama', 'statusKehadiran',
+          'checkInTime', 'checkOutTime', 'metode', 'keterangan', 'recordedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'villageCode', 'participantUid', 'participantMemberId',
+          'participantName', 'jabatan', 'organizationNama', 'statusKehadiran',
+          'checkInTime', 'checkOutTime', 'metode', 'keterangan', 'recordedByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.participantUid, 128)
+        && isOptionalStr(data.participantMemberId, 128)
+        && isNonEmptyStr(data.participantName, 1, 160)
+        && isOptionalStr(data.jabatan, 160)
+        && isOptionalStr(data.organizationNama, 160)
+        && isValidAttendanceStatus(data.statusKehadiran)
+        && isOptionalStr(data.checkInTime, 64)
+        && isOptionalStr(data.checkOutTime, 64)
+        && data.metode in ['QR Code', 'Manual']
+        && isOptionalStr(data.keterangan, 600)
+        && isOptionalStr(data.recordedByEmail, 200);
+    }
+
+    match /coord_attendance/{attId} {
+      allow get: if isVerified() && isValidId(attId)
+        && (canReadCoordVillage(resource.data.villageCode) || resource.data.participantUid == request.auth.uid);
+      allow list: if isVerified()
+        && (isCoordDpcWide()
+            || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage() || resource.data.participantUid == request.auth.uid)));
+      allow create: if isVerified() && isValidId(attId) && isValidAttendance(incoming()) && hasCreateTimestamps(incoming())
+        && (
+          canWriteCoordVillage(incoming().villageCode)
+          || (isCoordActive() && incoming().metode == 'QR Code' && incoming().participantUid == request.auth.uid)
+        );
+      allow update: if isVerified() && isValidId(attId) && isValidAttendance(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().meetingId == existing().meetingId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (canWriteCoordVillage(existing().villageCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['statusKehadiran', 'checkInTime', 'checkOutTime', 'keterangan', 'updatedAt']))
+          || (isCoordActive() && existing().participantUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'keterangan', 'updatedAt']))
+        );
+      allow delete: if isVerified() && isValidId(attId) && isCoordDpcManager();
+    }
+
+    function isValidAgenda(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'villageCode', 'urutan', 'topik', 'pembicara', 'durasiMenit', 'keterangan', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'villageCode', 'urutan', 'topik', 'pembicara', 'durasiMenit', 'keterangan', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isOptionalStr(data.villageCode, 64)
+        && isIntInRange(data.urutan, 1, 200)
+        && isNonEmptyStr(data.topik, 2, 220)
+        && isOptionalStr(data.pembicara, 160)
+        && isIntInRange(data.durasiMenit, 0, 1440)
+        && isOptionalStr(data.keterangan, 1000);
+    }
+
+    match /coord_agendas/{agendaId} {
+      allow get: if isVerified() && isValidId(agendaId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow create: if isVerified() && isValidId(agendaId) && isValidAgenda(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(agendaId) && isValidAgenda(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().meetingId == existing().meetingId
+        && incoming().createdAt == existing().createdAt
+        && canWriteCoordVillage(existing().villageCode)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['urutan', 'topik', 'pembicara', 'durasiMenit', 'keterangan', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(agendaId) && canWriteCoordVillage(resource.data.villageCode);
+    }
+
+    function isValidMinutes(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'villageCode', 'pembukaan', 'pokokPembahasan', 'penyampaianLaporan',
+          'masukanPeserta', 'kesimpulan', 'keputusanRingkas', 'penanggungJawab', 'batasWaktu',
+          'catatanTambahan', 'status', 'notulisName', 'disahkanOlehName', 'disahkanOlehUid', 'disahkanAtStr',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'villageCode', 'pembukaan', 'pokokPembahasan', 'penyampaianLaporan',
+          'masukanPeserta', 'kesimpulan', 'keputusanRingkas', 'penanggungJawab', 'batasWaktu',
+          'catatanTambahan', 'status', 'notulisName', 'disahkanOlehName', 'disahkanOlehUid', 'disahkanAtStr',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.pembukaan, 4000)
+        && isOptionalStr(data.pokokPembahasan, 4000)
+        && isOptionalStr(data.penyampaianLaporan, 4000)
+        && isOptionalStr(data.masukanPeserta, 4000)
+        && isOptionalStr(data.kesimpulan, 4000)
+        && isOptionalStr(data.keputusanRingkas, 4000)
+        && isOptionalStr(data.penanggungJawab, 200)
+        && isValidDateOrEmpty(data.batasWaktu)
+        && isOptionalStr(data.catatanTambahan, 2000)
+        && isValidMinutesStatus(data.status)
+        && isOptionalStr(data.notulisName, 160)
+        && isOptionalStr(data.disahkanOlehName, 160)
+        && isOptionalStr(data.disahkanOlehUid, 128)
+        && isOptionalStr(data.disahkanAtStr, 64);
+    }
+
+    match /coord_minutes/{minutesId} {
+      allow get: if isVerified() && isValidId(minutesId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow create: if isVerified() && isValidId(minutesId) && isValidMinutes(incoming()) && hasCreateTimestamps(incoming())
+        && incoming().id == minutesId
+        && incoming().meetingId == minutesId
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(minutesId) && isValidMinutes(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().meetingId == existing().meetingId
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Draft/submit edit by notulis or writer (blocked once Disahkan unless approver/super admin)
+          (canWriteCoordVillage(existing().villageCode)
+            && existing().status != 'Disahkan'
+            && incoming().status in ['Draf', 'Menunggu Pengesahan']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pembukaan', 'pokokPembahasan', 'penyampaianLaporan', 'masukanPeserta',
+              'kesimpulan', 'keputusanRingkas', 'penanggungJawab', 'batasWaktu',
+              'catatanTambahan', 'status', 'notulisName', 'updatedAt'
+            ]))
+          // Ratification (pengesahan) by Pimpinan/Approver
+          || (isCoordMinutesApprover()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'disahkanOlehName', 'disahkanOlehUid', 'disahkanAtStr', 'updatedAt'
+            ]))
+          // Super Admin override correction
+          || (isCoordSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'pembukaan', 'pokokPembahasan', 'penyampaianLaporan', 'masukanPeserta',
+              'kesimpulan', 'keputusanRingkas', 'penanggungJawab', 'batasWaktu',
+              'catatanTambahan', 'status', 'notulisName', 'disahkanOlehName',
+              'disahkanOlehUid', 'disahkanAtStr', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerified() && isValidId(minutesId) && isCoordSuperAdmin();
+    }
+
+    function isValidDecision(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'meetingTitle', 'villageCode', 'nomorKeputusan',
+          'isiKeputusan', 'penanggungJawab', 'targetPenyelesaian', 'prioritas',
+          'convertedTaskId', 'createdByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'meetingTitle', 'villageCode', 'nomorKeputusan',
+          'isiKeputusan', 'penanggungJawab', 'targetPenyelesaian', 'prioritas',
+          'convertedTaskId', 'createdByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isNonEmptyStr(data.meetingTitle, 1, 220)
+        && isOptionalStr(data.villageCode, 64)
+        && isNonEmptyStr(data.nomorKeputusan, 1, 80)
+        && isNonEmptyStr(data.isiKeputusan, 2, 2000)
+        && isOptionalStr(data.penanggungJawab, 160)
+        && isValidDateOrEmpty(data.targetPenyelesaian)
+        && isValidTaskPriority(data.prioritas)
+        && isOptionalStr(data.convertedTaskId, 128)
+        && isOptionalStr(data.createdByEmail, 200);
+    }
+
+    match /coord_decisions/{decisionId} {
+      allow get: if isVerified() && isValidId(decisionId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow create: if isVerified() && isValidId(decisionId) && isValidDecision(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(decisionId) && isValidDecision(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().meetingId == existing().meetingId
+        && incoming().createdAt == existing().createdAt
+        && canWriteCoordVillage(existing().villageCode)
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'nomorKeputusan', 'isiKeputusan', 'penanggungJawab', 'targetPenyelesaian',
+          'prioritas', 'convertedTaskId', 'updatedAt'
+        ]);
+      allow delete: if isVerified() && isValidId(decisionId) && isCoordDpcManager();
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'meetingTitle', 'decisionId', 'nomorKeputusan',
+          'deskripsi', 'penanggungJawab', 'penanggungJawabUid', 'tingkatOrganisasi',
+          'villageCode', 'villageName', 'targetPenyelesaian', 'prioritas', 'status',
+          'buktiUrl', 'buktiCatatan', 'catatanEvaluasi', 'createdByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'meetingTitle', 'decisionId', 'nomorKeputusan',
+          'deskripsi', 'penanggungJawab', 'penanggungJawabUid', 'tingkatOrganisasi',
+          'villageCode', 'villageName', 'targetPenyelesaian', 'prioritas', 'status',
+          'buktiUrl', 'buktiCatatan', 'catatanEvaluasi', 'createdByEmail',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isNonEmptyStr(data.meetingTitle, 1, 220)
+        && isOptionalStr(data.decisionId, 128)
+        && isOptionalStr(data.nomorKeputusan, 80)
+        && isNonEmptyStr(data.deskripsi, 2, 2000)
+        && isOptionalStr(data.penanggungJawab, 160)
+        && isOptionalStr(data.penanggungJawabUid, 128)
+        && isOptionalStr(data.tingkatOrganisasi, 80)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.villageName, 160)
+        && isValidDateOrEmpty(data.targetPenyelesaian)
+        && isValidTaskPriority(data.prioritas)
+        && isValidTaskStatus(data.status)
+        && isOptionalSafeHttpUrl(data.buktiUrl)
+        && isOptionalStr(data.buktiCatatan, 1500)
+        && isOptionalStr(data.catatanEvaluasi, 1500)
+        && isOptionalStr(data.createdByEmail, 200);
+    }
+
+    match /coord_tasks/{taskId} {
+      allow get: if isVerified() && isValidId(taskId)
+        && (canReadCoordVillage(resource.data.villageCode) || resource.data.penanggungJawabUid == request.auth.uid);
+      allow list: if isVerified()
+        && (isCoordDpcWide()
+            || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage() || resource.data.penanggungJawabUid == request.auth.uid)));
+      allow create: if isVerified() && isValidId(taskId) && isValidTask(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(taskId) && isValidTask(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id
+        && incoming().meetingId == existing().meetingId
+        && incoming().createdAt == existing().createdAt
+        && (
+          (canWriteCoordVillage(existing().villageCode)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'deskripsi', 'penanggungJawab', 'penanggungJawabUid', 'tingkatOrganisasi',
+              'targetPenyelesaian', 'prioritas', 'status', 'buktiUrl', 'buktiCatatan',
+              'catatanEvaluasi', 'updatedAt'
+            ]))
+          || (isCoordActive() && existing().penanggungJawabUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'buktiUrl', 'buktiCatatan', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerified() && isValidId(taskId) && isCoordDpcManager();
+    }
+
+    function isValidDocument(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'villageCode', 'namaDokumen', 'kategori', 'url', 'deskripsi', 'uploadedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'villageCode', 'namaDokumen', 'kategori', 'url', 'deskripsi', 'uploadedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isOptionalStr(data.villageCode, 64)
+        && isNonEmptyStr(data.namaDokumen, 2, 220)
+        && data.kategori in ['Undangan', 'Materi', 'Lampiran', 'Notulen PDF', 'Lainnya']
+        && isSafeHttpUrl(data.url)
+        && isOptionalStr(data.deskripsi, 1000)
+        && isOptionalStr(data.uploadedByEmail, 200);
+    }
+
+    match /coord_documents/{docId} {
+      allow get: if isVerified() && isValidId(docId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow create: if isVerified() && isValidId(docId) && isValidDocument(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(docId) && isValidDocument(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id && incoming().meetingId == existing().meetingId && incoming().createdAt == existing().createdAt
+        && canWriteCoordVillage(existing().villageCode)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['namaDokumen', 'kategori', 'url', 'deskripsi', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(docId) && canWriteCoordVillage(resource.data.villageCode);
+    }
+
+    function isValidPhoto(data) {
+      return data.keys().hasAll([
+          'id', 'meetingId', 'villageCode', 'judul', 'url', 'keterangan', 'uploadedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'meetingId', 'villageCode', 'judul', 'url', 'keterangan', 'uploadedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.meetingId)
+        && isOptionalStr(data.villageCode, 64)
+        && isNonEmptyStr(data.judul, 2, 220)
+        && isSafeHttpUrl(data.url)
+        && isOptionalStr(data.keterangan, 1000)
+        && isOptionalStr(data.uploadedByEmail, 200);
+    }
+
+    match /coord_photos/{photoId} {
+      allow get: if isVerified() && isValidId(photoId) && canReadCoordVillage(resource.data.villageCode);
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow create: if isVerified() && isValidId(photoId) && isValidPhoto(incoming()) && hasCreateTimestamps(incoming())
+        && canWriteCoordVillage(incoming().villageCode);
+      allow update: if isVerified() && isValidId(photoId) && isValidPhoto(incoming()) && hasUpdateTimestamp(incoming())
+        && incoming().id == existing().id && incoming().meetingId == existing().meetingId && incoming().createdAt == existing().createdAt
+        && canWriteCoordVillage(existing().villageCode)
+        && incoming().diff(existing()).affectedKeys().hasOnly(['judul', 'url', 'keterangan', 'updatedAt']);
+      allow delete: if isVerified() && isValidId(photoId) && canWriteCoordVillage(resource.data.villageCode);
+    }
+
+    function isValidCoordAuditLog(data) {
+      return data.keys().hasAll([
+          'id', 'module', 'action', 'targetId', 'targetLabel', 'villageCode',
+          'summary', 'actorUid', 'actorEmail', 'actorName', 'actorRole', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'module', 'action', 'targetId', 'targetLabel', 'villageCode',
+          'summary', 'actorUid', 'actorEmail', 'actorName', 'actorRole', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.module in [
+          'AKSES', 'STRUKTUR', 'JABATAN', 'ANGGOTA_STRUKTUR', 'JENIS_RAPAT',
+          'RAPAT', 'UNDANGAN', 'ABSENSI', 'AGENDA', 'NOTULEN', 'KEPUTUSAN',
+          'TINDAK_LANJUT', 'DOKUMEN', 'FOTO', 'SYNC_SHEETS', 'LOGIN'
+        ]
+        && data.action in ['CREATE', 'UPDATE', 'DELETE', 'RESTORE', 'APPROVE', 'CHECKIN', 'SYNC', 'LOGIN']
+        && isOptionalStr(data.targetId, 128)
+        && isOptionalStr(data.targetLabel, 220)
+        && isOptionalStr(data.villageCode, 64)
+        && isNonEmptyStr(data.summary, 1, 600)
+        && data.actorUid == request.auth.uid
+        && isValidEmail(data.actorEmail)
+        && isOptionalStr(data.actorName, 160)
+        && isOptionalStr(data.actorRole, 120)
+        && data.createdAt == request.time;
+    }
+
+    match /coord_audit_logs/{logId} {
+      allow get: if isVerified() && isValidId(logId) && isCoordDpcManager();
+      allow list: if isVerified() && isCoordDpcManager();
+      allow create: if isVerified() && isValidId(logId) && isValidCoordAuditLog(incoming())
+        && (isCoordActive() || existsAfter(/databases/$(database)/documents/coord_users/$(request.auth.uid)));
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    function isValidCoordNotification(data) {
+      return data.keys().hasAll([
+          'id', 'type', 'title', 'message', 'recipientUid', 'villageCode',
+          'meetingId', 'taskId', 'isReadByUids', 'createdByEmail', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'type', 'title', 'message', 'recipientUid', 'villageCode',
+          'meetingId', 'taskId', 'isReadByUids', 'createdByEmail', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && data.type in [
+          'Undangan Rapat Baru', 'Perubahan Jadwal Rapat', 'Pengingat Rapat',
+          'Tugas Tindak Lanjut', 'Tenggat Waktu', 'Pengesahan Notulen', 'Keputusan Rapat Baru'
+        ]
+        && isNonEmptyStr(data.title, 2, 160)
+        && isNonEmptyStr(data.message, 2, 1000)
+        && isOptionalStr(data.recipientUid, 128)
+        && isOptionalStr(data.villageCode, 64)
+        && isOptionalStr(data.meetingId, 128)
+        && isOptionalStr(data.taskId, 128)
+        && data.isReadByUids is list
+        && data.isReadByUids.size() <= 100
+        && isOptionalStr(data.createdByEmail, 200)
+        && data.createdAt == request.time;
+    }
+
+    match /coord_notifications/{notifId} {
+      allow get: if isVerified() && isValidId(notifId)
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.recipientUid == request.auth.uid || resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow list: if isVerified()
+        && (isCoordDpcWide() || (isCoordActive() && (resource.data.recipientUid == request.auth.uid || resource.data.villageCode == '' || resource.data.villageCode == myCoordVillage())));
+      allow create: if isVerified() && isValidId(notifId) && isValidCoordNotification(incoming()) && isCoordMeetingWriter();
+      allow update: if isVerified() && isValidId(notifId) && isCoordActive()
+        && incoming().isReadByUids is list
+        && incoming().isReadByUids.size() <= 100
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isReadByUids']);
+      allow delete: if isVerified() && isValidId(notifId) && isCoordSuperAdmin();
+    }
   }
 }

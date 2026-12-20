@@ -343,6 +343,76 @@ function populateDocument(
     return;
   }
 
+  if (spec.kind === 'coord-minutes') {
+    const m = spec.meeting;
+    const min = spec.minutes;
+    appendLetterhead(doc, body, logoPng, 'NOTULEN & HASIL KEPUTUSAN RAPAT', `${m.nomorAgenda} · ${m.judul}`);
+    const table = el(doc, 'table', 'meta-grid');
+    const tbody = el(doc, 'tbody');
+    const metaPairs: Array<[string, string, string, string]> = [
+      ['No. Agenda', m.nomorAgenda, 'Status Notulen', min.status],
+      ['Judul Rapat', m.judul, 'Jenis Rapat', m.meetingTypeName],
+      ['Tanggal / Waktu', `${formatIndonesianDate(m.tanggal)} · ${m.jamMulai}${m.jamSelesai ? `-${m.jamSelesai}` : ''} WIB`, 'Tingkat / Wilayah', `${m.tingkat}${m.villageName && m.villageName !== 'SEMUA' ? ` · ${m.villageName}` : ' · DPC Cikupa'}`],
+      ['Lokasi', m.lokasi || '—', 'Penyelenggara', m.penyelenggaraNama || '—'],
+      ['Pimpinan Rapat', m.pimpinanNama || '—', 'Notulis', min.notulisName || m.notulisNama || '—'],
+      ['Undangan / Hadir', `${m.totalDiundang} undangan / ${m.totalHadir} hadir`, 'Batas Waktu', min.batasWaktu ? formatIndonesianDate(min.batasWaktu) : '—'],
+    ];
+    for (const [k1, v1, k2, v2] of metaPairs) {
+      const tr = el(doc, 'tr');
+      tr.appendChild(el(doc, 'th', undefined, k1));
+      tr.appendChild(el(doc, 'td', undefined, v1));
+      tr.appendChild(el(doc, 'th', undefined, k2));
+      tr.appendChild(el(doc, 'td', undefined, v2));
+      tbody.appendChild(tr);
+    }
+    table.appendChild(tbody);
+    body.appendChild(table);
+
+    const sections: Array<[string, string]> = [
+      ['I. Pembukaan', min.pembukaan || '—'],
+      ['II. Pokok Pembahasan', min.pokokPembahasan || '—'],
+      ['III. Penyampaian Laporan', min.penyampaianLaporan || '—'],
+      ['IV. Masukan Peserta', min.masukanPeserta || '—'],
+      ['V. Kesimpulan', min.kesimpulan || '—'],
+      ['VI. Keputusan Rapat (Ringkas)', min.keputusanRingkas || '—'],
+      ['VII. Penanggung Jawab Utama', min.penanggungJawab || '—'],
+      ['VIII. Catatan Tambahan', min.catatanTambahan || '—'],
+    ];
+    for (const [h, text] of sections) {
+      const sec = el(doc, 'div', 'sec');
+      sec.appendChild(el(doc, 'h2', 'sec-h', h));
+      sec.appendChild(el(doc, 'p', 'sec-p', text));
+      body.appendChild(sec);
+    }
+    if (spec.decisions && spec.decisions.length > 0) {
+      const sec = el(doc, 'div', 'sec');
+      sec.appendChild(el(doc, 'h2', 'sec-h', 'IX. Daftar Keputusan & Target Penyelesaian'));
+      const dTable = el(doc, 'table', 'meta-grid');
+      const dHead = el(doc, 'thead');
+      const hRow = el(doc, 'tr');
+      for (const h of ['Nomor', 'Keputusan', 'Penanggung Jawab', 'Target', 'Prioritas']) {
+        hRow.appendChild(el(doc, 'th', undefined, h));
+      }
+      dHead.appendChild(hRow);
+      dTable.appendChild(dHead);
+      const dBody = el(doc, 'tbody');
+      for (const d of spec.decisions) {
+        const tr = el(doc, 'tr');
+        tr.appendChild(el(doc, 'td', undefined, d.nomorKeputusan));
+        tr.appendChild(el(doc, 'td', undefined, d.isiKeputusan));
+        tr.appendChild(el(doc, 'td', undefined, d.penanggungJawab || '—'));
+        tr.appendChild(el(doc, 'td', undefined, d.targetPenyelesaian ? formatIndonesianDate(d.targetPenyelesaian) : '—'));
+        tr.appendChild(el(doc, 'td', undefined, d.prioritas));
+        dBody.appendChild(tr);
+      }
+      dTable.appendChild(dBody);
+      sec.appendChild(dTable);
+      body.appendChild(sec);
+    }
+    appendSignature(doc, body, min.disahkanOlehName || m.pimpinanNama || 'Pimpinan Rapat / Pengesah');
+    return;
+  }
+
   // rapat-notulen
   const r = spec.rapat;
   appendLetterhead(doc, body, logoPng, 'Berita Acara & Notulen Rapat', `${r.idRapat} · ${r.judulRapat}`);

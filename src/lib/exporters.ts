@@ -3,6 +3,7 @@ import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { formatIndonesianDate, sanitizeSpreadsheetCell } from '../shared/schema';
 import type { AnggotaRecord, PengurusRecord, RapatRecord } from '../shared/schema';
+import type { MeetingDecisionDoc, MeetingDoc, MeetingMinutesDoc } from '../shared/coordinationSchema';
 
 export type PageOrientation = 'portrait' | 'landscape';
 
@@ -44,6 +45,14 @@ export type PrintDocumentSpec =
       kind: 'rapat-notulen';
       filename: string;
       rapat: RapatRecord;
+    }
+  | {
+      kind: 'coord-minutes';
+      filename: string;
+      meeting: MeetingDoc;
+      minutes: MeetingMinutesDoc;
+      decisions?: MeetingDecisionDoc[];
+      qrDataUrl?: string | null;
     };
 
 const FALLBACK_PSI_SVG =
@@ -663,6 +672,149 @@ export async function buildPdfDocument(
     });
 
     drawPdfSignature(doc, getLastTableY(doc, cursorY + 120), 'Pengurus DPC / Sekretaris');
+    drawPdfFooters(doc);
+    return doc;
+  }
+
+  if (spec.kind === 'coord-minutes') {
+    const m = spec.meeting;
+    const min = spec.minutes;
+    let cursorY = drawPdfLetterhead(
+      doc,
+      logoPng,
+      'NOTULEN & HASIL KEPUTUSAN RAPAT',
+      `${m.nomorAgenda} · ${m.judul}`,
+    );
+
+    const metaRows: Array<[string, string, string, string]> = [
+      ['No. Agenda', m.nomorAgenda, 'Status Notulen', min.status],
+      ['Judul Rapat', m.judul, 'Jenis Rapat', m.meetingTypeName],
+      ['Tingkat / Wilayah', `${m.tingkat}${m.villageName && m.villageName !== 'SEMUA' ? ` · ${m.villageName}` : ' · DPC Cikupa'}`, 'Tanggal / Waktu', `${formatIndonesianDate(m.tanggal)} · ${m.jamMulai}${m.jamSelesai ? `-${m.jamSelesai}` : ''} WIB`],
+      ['Lokasi', m.lokasi || '—', 'Penyelenggara', m.penyelenggaraNama || '—'],
+      ['Pimpinan Rapat', m.pimpinanNama || '—', 'Moderator / Notulis', `${m.moderatorNama || '—'} / ${min.notulisName || m.notulisNama || '—'}`],
+      ['Undangan / Hadir', `${m.totalDiundang} undangan / ${m.totalHadir} hadir`, 'Batas Waktu Tindak Lanjut', min.batasWaktu ? formatIndonesianDate(min.batasWaktu) : '—'],
+    ];
+
+    autoTable(doc, {
+      startY: cursorY,
+      body: metaRows,
+      theme: 'grid',
+      styles: { fontSize: 8.1, cellPadding: 2.1, textColor: [17, 24, 39], lineColor: [208, 213, 221], lineWidth: 0.25 },
+      columnStyles: {
+        0: { cellWidth: 32, fontStyle: 'bold', fillColor: [248, 249, 250], textColor: [55, 65, 81] },
+        2: { cellWidth: 34, fontStyle: 'bold', fillColor: [248, 249, 250], textColor: [55, 65, 81] },
+      },
+      margin: { left: 12, right: 12 },
+    });
+
+    cursorY = getLastTableY(doc, cursorY + 42) + 6;
+    const sections: Array<[string, string]> = [
+      ['I. Pembukaan', min.pembukaan || '—'],
+      ['II. Pokok Pembahasan', min.pokokPembahasan || '—'],
+      ['III. Penyampaian Laporan', min.penyampaianLaporan || '—'],
+      ['IV. Masukan Peserta', min.masukanPeserta || '—'],
+      ['V. Kesimpulan', min.kesimpulan || '—'],
+      ['VI. Keputusan Rapat (Ringkas)', min.keputusanRingkas || '—'],
+      ['VII. Penanggung Jawab Utama', min.penanggungJawab || '—'],
+      ['VIII. Catatan Tambahan', min.catatanTambahan || '—'],
+    ];
+
+    for (const [heading, content] of sections) {
+      if (cursorY + 18 > pageHeight - 16) {
+        doc.addPage();
+        cursorY = 16;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.2);
+      doc.setTextColor(200, 30, 43);
+      doc.text(heading, 12, cursorY);
+      cursorY += 1.8;
+      doc.setDrawColor(228, 231, 236);
+      doc.line(12, cursorY, pageWidth - 12, cursorY);
+      cursorY += 4.3;
+
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.7);
+      doc.setTextColor(17, 24, 39);
+      const lines = doc.splitTextToSize(content, pageWidth - 24) as string[];
+      for (const line of lines) {
+        if (cursorY > pageHeight - 16) {
+          doc.addPage();
+          cursorY = 16;
+        }
+        doc.text(line, 12, cursorY);
+        cursorY += 4.3;
+      }
+      cursorY += 3.2;
+    }
+
+    if (spec.decisions && spec.decisions.length > 0) {
+      if (cursorY + 26 > pageHeight - 16) {
+        doc.addPage();
+        cursorY = 16;
+      }
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.2);
+      doc.setTextColor(200, 30, 43);
+      doc.text('IX. Daftar Keputusan & Target Penyelesaian', 12, cursorY);
+      cursorY += 2.5;
+      autoTable(doc, {
+        startY: cursorY,
+        head: [['No. Keputusan', 'Keputusan', 'Penanggung Jawab', 'Target', 'Prioritas']],
+        body: spec.decisions.map((d) => [
+          d.nomorKeputusan,
+          d.isiKeputusan,
+          d.penanggungJawab || '—',
+          d.targetPenyelesaian ? formatIndonesianDate(d.targetPenyelesaian) : '—',
+          d.prioritas,
+        ]),
+        theme: 'grid',
+        styles: { fontSize: 7.8, cellPadding: 2, textColor: [17, 24, 39], lineColor: [208, 213, 221] },
+        headStyles: { fillColor: [200, 30, 43], textColor: [255, 255, 255], fontStyle: 'bold' },
+        margin: { left: 12, right: 12 },
+      });
+      cursorY = getLastTableY(doc, cursorY + 20) + 4;
+    }
+
+    if (cursorY + 38 > pageHeight - 12) {
+      doc.addPage();
+      cursorY = 20;
+    }
+    const leftX = 42;
+    const rightX = pageWidth - 42;
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(17, 24, 39);
+    doc.text('Notulis Rapat,', leftX, cursorY + 8, { align: 'center' });
+    doc.text(`Cikupa, ${formatLongIndonesianDate()}`, rightX, cursorY + 3.5, { align: 'center' });
+    doc.setFont('helvetica', 'bold');
+    doc.text('Pimpinan Rapat / Pengesah,', rightX, cursorY + 8, { align: 'center' });
+
+    doc.setDrawColor(17, 24, 39);
+    doc.setLineWidth(0.3);
+    doc.line(leftX - 24, cursorY + 26, leftX + 24, cursorY + 26);
+    doc.line(rightX - 26, cursorY + 26, rightX + 26, cursorY + 26);
+    doc.text(min.notulisName || m.notulisNama || 'Notulis', leftX, cursorY + 30, { align: 'center' });
+    doc.text(min.disahkanOlehName || m.pimpinanNama || 'Pimpinan Rapat', rightX, cursorY + 30, { align: 'center' });
+    if (min.status === 'Disahkan' && min.disahkanAtStr) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(7.2);
+      doc.setTextColor(21, 128, 61);
+      doc.text(`Disahkan pada ${min.disahkanAtStr.slice(0, 10)}`, rightX, cursorY + 34, { align: 'center' });
+    }
+
+    if (spec.qrDataUrl) {
+      try {
+        doc.addImage(spec.qrDataUrl, 'PNG', pageWidth / 2 - 11, cursorY + 5, 22, 22);
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(6.2);
+        doc.setTextColor(107, 114, 128);
+        doc.text('QR Absensi', pageWidth / 2, cursorY + 30, { align: 'center' });
+      } catch {
+        // ignore QR embed error
+      }
+    }
+
     drawPdfFooters(doc);
     return doc;
   }

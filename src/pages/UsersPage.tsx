@@ -118,6 +118,14 @@ function generateSecurePassword(length = 12): string {
   return chars.join('');
 }
 
+function isUserActive(status: string | undefined): boolean {
+  return String(status ?? '').trim().toLowerCase() === 'aktif';
+}
+
+function cleanUsernameField(raw: string): string {
+  return raw.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^@+/, '').trim();
+}
+
 function formatScopeLabel(role: UserRole, wilayahAkses: string): { tier: string; scope: string } {
   const normalized = normalizeVillageName(wilayahAkses);
   const isAll =
@@ -194,6 +202,19 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
   const [showResetPassword, setShowResetPassword] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
 
+  // One-time credential handoff modal after create / reset password
+  const [credentialCard, setCredentialCard] = useState<{
+    title: string;
+    namaLengkap: string;
+    username: string;
+    email: string;
+    role: UserRole;
+    wilayahAkses: string;
+    password: string;
+  } | null>(null);
+  const [showCardPass, setShowCardPass] = useState(true);
+  const [copiedCard, setCopiedCard] = useState(false);
+
   const load = useCallback(() => {
     setLoading(true);
     setError(null);
@@ -213,7 +234,7 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
     for (const u of items) {
       if (counts[u.role]) {
         counts[u.role].total += 1;
-        if (u.statusAkun === 'Aktif') counts[u.role].aktif += 1;
+        if (isUserActive(u.statusAkun)) counts[u.role].aktif += 1;
       }
     }
     return counts;
@@ -223,7 +244,8 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
     const q = search.trim().toLowerCase();
     return items.filter((u) => {
       if (roleFilter !== 'SEMUA' && u.role !== roleFilter) return false;
-      if (statusFilter !== 'SEMUA' && u.statusAkun !== statusFilter) return false;
+      if (statusFilter === 'Aktif' && !isUserActive(u.statusAkun)) return false;
+      if (statusFilter === 'Nonaktif' && isUserActive(u.statusAkun)) return false;
       if (wilayahFilter === 'ALL_REGION') {
         const norm = normalizeVillageName(u.wilayahAkses);
         const isAll =
@@ -296,7 +318,7 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
       password: '',
       role: u.role,
       wilayahAkses: resolveDefaultVillage(u.role, u.wilayahAkses),
-      statusAkun: u.statusAkun === 'Nonaktif' ? 'Nonaktif' : 'Aktif',
+      statusAkun: isUserActive(u.statusAkun) ? 'Aktif' : 'Nonaktif',
       email: u.email || '',
     });
     setOpen(true);
@@ -328,14 +350,14 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
     setFormError(null);
 
     const nama = form.namaLengkap.trim();
-    const uname = form.username.trim();
+    const uname = cleanUsernameField(form.username);
     if (nama.length < 2) {
       setFormError('Nama lengkap minimal 2 karakter.');
       return;
     }
     if (!editing) {
       if (uname.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(uname)) {
-        setFormError('Username minimal 3 karakter dan hanya boleh huruf, angka, titik, underscore, atau strip.');
+        setFormError('Username minimal 3 karakter dan hanya boleh huruf, angka, titik, underscore, atau strip (tanpa spasi atau @).');
         return;
       }
       if (form.password.length < 8) {
@@ -446,12 +468,25 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
               },
             });
             reportDriveShare(res.driveShare, `Akun @${uname} dibuat.`);
+            setCredentialCard({
+              title: 'Akun Baru Berhasil Dibuat',
+              namaLengkap: nama,
+              username: res.item.username,
+              email: res.item.email || '',
+              role: res.item.role,
+              wilayahAkses: res.item.wilayahAkses,
+              password: form.password,
+            });
+            setShowCardPass(true);
+            setCopiedCard(false);
           }
           setOpen(false);
           onDataChanged();
           load();
         } catch (err) {
-          notify('error', err instanceof Error ? err.message : 'Gagal menyimpan pengguna.');
+          const msg = err instanceof Error ? err.message : 'Gagal menyimpan pengguna.';
+          setFormError(msg);
+          notify('error', msg);
         }
       },
     });
@@ -527,7 +562,7 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
   };
 
   const handleToggleStatus = (u: SafeUser) => {
-    const nextStatus = u.statusAkun === 'Aktif' ? 'Nonaktif' : 'Aktif';
+    const nextStatus = isUserActive(u.statusAkun) ? 'Nonaktif' : 'Aktif';
     confirm({
       title: nextStatus === 'Nonaktif' ? 'Nonaktifkan Akun Pengguna?' : 'Aktifkan Kembali Akun?',
       description:
@@ -578,22 +613,37 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
       setResetError('Kata sandi baru minimal 8 karakter.');
       return;
     }
+    const targetSnap = resetTarget;
+    const passSnap = newPassword;
     confirm({
       title: 'Reset Kata Sandi Pengguna?',
-      description: `Reset kata sandi akun @${resetTarget.username}. Sesi login aktif pengguna tersebut akan otomatis dikeluarkan.`,
+      description: `Reset kata sandi akun @${targetSnap.username}. Sesi login aktif pengguna tersebut akan otomatis dikeluarkan.`,
       confirmLabel: 'Reset Kata Sandi',
       onConfirm: async () => {
         try {
-          await apiRequest(`/users/${encodeURIComponent(resetTarget.idUser)}/reset-password`, {
+          await apiRequest(`/users/${encodeURIComponent(targetSnap.idUser)}/reset-password`, {
             method: 'POST',
-            body: { newPassword },
+            body: { newPassword: passSnap },
           });
-          notify('success', `Kata sandi @${resetTarget.username} berhasil direset.`);
+          notify('success', `Kata sandi @${targetSnap.username} berhasil direset.`);
           setResetTarget(null);
           setNewPassword('');
           setShowResetPassword(false);
+          setCredentialCard({
+            title: 'Kata Sandi Berhasil Direset',
+            namaLengkap: targetSnap.namaLengkap,
+            username: targetSnap.username,
+            email: targetSnap.email || '',
+            role: targetSnap.role,
+            wilayahAkses: targetSnap.wilayahAkses,
+            password: passSnap,
+          });
+          setShowCardPass(true);
+          setCopiedCard(false);
         } catch (err) {
-          notify('error', err instanceof Error ? err.message : 'Gagal mereset kata sandi.');
+          const msg = err instanceof Error ? err.message : 'Gagal mereset kata sandi.';
+          setResetError(msg);
+          notify('error', msg);
         }
       },
     });
@@ -641,7 +691,7 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
           <button
             type="button"
             onClick={() => void handleSyncAllShares()}
-            disabled={syncingShares || loading || items.filter((u) => u.statusAkun === 'Aktif' && Boolean(u.email)).length === 0}
+            disabled={syncingShares || loading || items.filter((u) => isUserActive(u.statusAkun) && Boolean(u.email)).length === 0}
             className={btnSecondary}
             title="Bagikan otomatis spreadsheet Google Drive ke semua akun aktif yang memiliki Email Disetujui"
           >
@@ -791,7 +841,7 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
               <strong className="text-[#111827] dark:text-[#F3F4F6] tabular-nums">{items.length}</strong> akun terdaftar
             </span>
             <span className="tabular-nums">
-              {items.filter((u) => u.statusAkun === 'Aktif').length} aktif · {items.filter((u) => u.statusAkun === 'Nonaktif').length} nonaktif · {items.filter((u) => Boolean(u.email)).length} email disetujui
+              {items.filter((u) => isUserActive(u.statusAkun)).length} aktif · {items.filter((u) => !isUserActive(u.statusAkun)).length} nonaktif · {items.filter((u) => Boolean(u.email)).length} email disetujui
             </span>
           </div>
         )}
@@ -870,7 +920,7 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
                         {u.terakhirLogin || 'Belum pernah'}
                       </td>
                       <td className="px-4 py-2.5 text-right whitespace-nowrap">
-                        {u.email && u.statusAkun === 'Aktif' && (
+                        {u.email && isUserActive(u.statusAkun) && (
                           <button
                             type="button"
                             disabled={sharingUserId === u.idUser}
@@ -886,13 +936,13 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
                             type="button"
                             onClick={() => handleToggleStatus(u)}
                             className={`p-1.5 rounded hover:bg-[#E4E7EC]/60 dark:hover:bg-[#262B35] ${
-                              u.statusAkun === 'Aktif'
+                              isUserActive(u.statusAkun)
                                 ? 'text-[#B45309] dark:text-[#FBBF24]'
                                 : 'text-[#15803D] dark:text-[#4ADE80]'
                             }`}
-                            title={u.statusAkun === 'Aktif' ? 'Nonaktifkan akun' : 'Aktifkan akun'}
+                            title={isUserActive(u.statusAkun) ? 'Nonaktifkan akun' : 'Aktifkan akun'}
                           >
-                            {u.statusAkun === 'Aktif' ? (
+                            {isUserActive(u.statusAkun) ? (
                               <UserX className="h-3.5 w-3.5" />
                             ) : (
                               <UserCheck className="h-3.5 w-3.5" />
@@ -1250,6 +1300,101 @@ export function UsersPage({ user, permissions, refreshKey, notify, confirm, onDa
             </tbody>
           </table>
         </div>
+      </Modal>
+      {/* Credential Handoff Modal after Create / Reset Password */}
+      <Modal
+        open={Boolean(credentialCard)}
+        title={credentialCard?.title || 'Informasi Login'}
+        subtitle="Salin dan kirimkan data login ini langsung ke pengguna terkait. Kata sandi tidak ditampilkan ulang setelah jendela ini ditutup."
+        onClose={() => setCredentialCard(null)}
+        maxWidth="max-w-md"
+        footer={
+          <>
+            <button type="button" onClick={() => setCredentialCard(null)} className={btnSecondary}>
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                if (!credentialCard) return;
+                const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+                const text = [
+                  'Akses Login SIMO PSI DPC Cikupa',
+                  `Nama: ${credentialCard.namaLengkap}`,
+                  `Peran: ${credentialCard.role} (${credentialCard.wilayahAkses})`,
+                  `Username: ${credentialCard.username}`,
+                  credentialCard.email ? `Email Google Disetujui: ${credentialCard.email}` : null,
+                  `Kata Sandi: ${credentialCard.password}`,
+                  appUrl ? `Tautan: ${appUrl}` : null,
+                  '',
+                  credentialCard.email
+                    ? 'Langkah masuk: Klik "Sign in with Google" menggunakan email di atas, lalu masuk dengan username (atau email) dan kata sandi tersebut.'
+                    : 'Langkah masuk: Klik "Sign in with Google", lalu masuk dengan username dan kata sandi tersebut.',
+                ]
+                  .filter((line) => line !== null)
+                  .join('\n');
+                try {
+                  await navigator.clipboard.writeText(text);
+                  setCopiedCard(true);
+                  notify('success', 'Info login lengkap disalin ke papan klip.');
+                  setTimeout(() => setCopiedCard(false), 2500);
+                } catch {
+                  notify('error', 'Gagal menyalin info login. Silakan salin manual.');
+                }
+              }}
+              className={btnPrimary}
+            >
+              {copiedCard ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+              {copiedCard ? 'Tersalin!' : 'Salin Info Login'}
+            </button>
+          </>
+        }
+      >
+        {credentialCard && (
+          <div className="space-y-3 text-xs">
+            <div className="rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-[#F8F9FA] dark:bg-[#1C2028] p-3.5 space-y-2">
+              <div className="flex justify-between gap-2">
+                <span className="text-[#6B7280] dark:text-[#9CA3AF]">Nama</span>
+                <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] text-right">{credentialCard.namaLengkap}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#6B7280] dark:text-[#9CA3AF]">Peran</span>
+                <span className="font-medium text-[#111827] dark:text-[#F3F4F6] text-right">
+                  {credentialCard.role} · {credentialCard.wilayahAkses}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#6B7280] dark:text-[#9CA3AF]">Username</span>
+                <span className="font-mono font-semibold text-[#111827] dark:text-[#F3F4F6]">{credentialCard.username}</span>
+              </div>
+              {credentialCard.email && (
+                <div className="flex justify-between gap-2">
+                  <span className="text-[#6B7280] dark:text-[#9CA3AF]">Email Google</span>
+                  <span className="font-mono text-[#111827] dark:text-[#F3F4F6] break-all text-right">{credentialCard.email}</span>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#E4E7EC] dark:border-[#262B35]">
+                <span className="text-[#6B7280] dark:text-[#9CA3AF]">Kata Sandi</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="font-mono font-semibold text-[#C81E2B] dark:text-[#F87171]">
+                    {showCardPass ? credentialCard.password : '••••••••••••'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCardPass((v) => !v)}
+                    className="p-0.5 text-[#6B7280] hover:text-[#111827] dark:hover:text-white cursor-pointer"
+                    aria-label={showCardPass ? 'Sembunyikan kata sandi' : 'Lihat kata sandi'}
+                  >
+                    {showCardPass ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-relaxed">
+              Pengguna dapat masuk menggunakan <strong>username</strong> maupun <strong>Email Disetujui</strong> dengan kata sandi di atas.
+            </p>
+          </div>
+        )}
       </Modal>
     </div>
   );

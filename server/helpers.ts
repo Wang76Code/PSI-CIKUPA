@@ -224,13 +224,21 @@ export function parseUsers(snapshot: CachedSnapshot): Array<{
   const table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
   return table.rows
     .map((r) => {
-      const username = getField(r.record, 'username').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+      const rawUsername = getField(r.record, 'username').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+      const username = rawUsername.replace(/^@+/, '').trim() || rawUsername;
       if (!username) return null;
       const role = normalizeRole(getField(r.record, 'role'));
+      const rawStatus = getField(r.record, 'statusAkun').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase();
+      const statusAkun =
+        !rawStatus || rawStatus === 'aktif' || rawStatus === 'active'
+          ? 'Aktif'
+          : rawStatus === 'nonaktif' || rawStatus === 'tidak aktif' || rawStatus === 'inactive' || rawStatus === 'non-aktif'
+            ? 'Nonaktif'
+            : getField(r.record, 'statusAkun').trim();
       return {
         rowNumber: r.rowNumber,
         version: r.version,
-        passwordHash: getField(r.record, 'passwordHash'),
+        passwordHash: getField(r.record, 'passwordHash').replace(/[\u200B-\u200D\uFEFF]/g, '').trim(),
         user: {
           idUser: getField(r.record, 'idUser') || `USR-${r.rowNumber}`,
           namaLengkap: getField(r.record, 'namaLengkap') || username,
@@ -238,7 +246,7 @@ export function parseUsers(snapshot: CachedSnapshot): Array<{
           role,
           tingkatAkses: getField(r.record, 'tingkatAkses') || (role === 'ADMIN DPRt' ? 'DPRt' : 'DPC'),
           wilayahAkses: normalizeText(getField(r.record, 'wilayahAkses')) || 'SEMUA',
-          statusAkun: getField(r.record, 'statusAkun') || 'Aktif',
+          statusAkun,
           terakhirLogin: getField(r.record, 'terakhirLogin'),
           dibuatPada: getField(r.record, 'dibuatPada'),
           email: getField(r.record, 'email').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase(),

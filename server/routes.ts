@@ -94,16 +94,27 @@ import {
 import type { AuthedRequest } from './helpers.ts';
 import { registerAdminRoutes } from './routes-admin.ts';
 
+const cleanUsernameInput = (val: unknown): unknown => {
+  if (typeof val !== 'string') return val;
+  return val.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^@+/, '').trim();
+};
+
 const bootstrapSchema = z.object({
   spreadsheetId: z.string().min(10),
   namaLengkap: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter').max(120),
-  username: z.string().trim().min(3, 'Username minimal 3 karakter').max(60).regex(/^[a-zA-Z0-9._-]+$/, 'Username hanya huruf, angka, titik, garis bawah, atau strip'),
+  username: z.preprocess(
+    cleanUsernameInput,
+    z.string().min(3, 'Username minimal 3 karakter').max(60).regex(/^[a-zA-Z0-9._-]+$/, 'Username hanya huruf, angka, titik, garis bawah, atau strip'),
+  ),
   password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
 });
 
 const loginSchema = z.object({
   spreadsheetId: z.string().min(10),
-  username: z.string().trim().min(1, 'Username wajib diisi'),
+  username: z.preprocess(
+    cleanUsernameInput,
+    z.string().min(1, 'Username atau email wajib diisi'),
+  ),
   password: z.string().min(1, 'Kata sandi wajib diisi'),
 });
 
@@ -665,11 +676,32 @@ export function createApiRouter(): Router {
         });
         return;
       }
-      const found = users.find(
-        (u) =>
-          u.user.username.toLowerCase() === parsed.username.toLowerCase() ||
-          u.user.username.toLowerCase() === loginUsername.toLowerCase(),
-      );
+      const loginLower = loginUsername.toLowerCase();
+      let found = users.find((u) => u.user.username.toLowerCase() === loginLower);
+      if (!found && loginLower.includes('@')) {
+        const emailMatches = users.filter((u) => (u.user.email || '').toLowerCase() === loginLower);
+        if (emailMatches.length === 1) {
+          found = emailMatches[0];
+        } else if (emailMatches.length > 1) {
+          res.status(409).json({
+            error: `Email ${loginLower} terhubung ke lebih dari satu akun (${emailMatches.map((m) => `@${m.user.username}`).join(', ')}). Silakan masuk menggunakan username masing-masing.`,
+            code: 'AMBIGUOUS_EMAIL_LOGIN',
+          });
+          return;
+        }
+      }
+
+      if (found && !isRecognizedPasswordHash(found.passwordHash)) {
+        await appendActivityLog(sid, req.googleToken!, found.user.username, 'LOGIN_GAGAL', 'AUTH', 'Kata sandi akun belum terenkripsi (perlu reset password).');
+        const hasAnyValidHash = users.some((u) => isRecognizedPasswordHash(u.passwordHash));
+        res.status(401).json({
+          error: hasAnyValidHash
+            ? `Kata sandi akun @${found.user.username} belum diinisialisasi dengan aman (format hash tidak valid / kosong). Minta Super Admin menekan tombol "Reset Kata Sandi" untuk akun ini pada menu Manajemen Pengguna.`
+            : 'Sheet USERS pada spreadsheet ini belum memiliki kata sandi terenkripsi yang valid (misalnya masih baris contoh). Hapus baris contoh di sheet USERS agar Anda dapat membuat akun Super Admin baru, atau pilih spreadsheet yang benar.',
+          code: hasAnyValidHash ? 'USER_PASSWORD_UNINITIALIZED' : 'USERS_HASH_UNINITIALIZED',
+        });
+        return;
+      }
 
       if (!found || !(await verifyPassword(parsed.password, found.passwordHash))) {
         const fail = recordFailedLogin(ip, loginUsername);
@@ -684,8 +716,8 @@ export function createApiRouter(): Router {
           return;
         }
         const msg = fail.locked
-          ? 'Username atau kata sandi salah. Akun dikunci sementara selama 15 menit.'
-          : `Username atau kata sandi salah. Sisa percobaan: ${fail.attemptsLeft}.`;
+          ? 'Username/email atau kata sandi salah. Akun dikunci sementara selama 15 menit.'
+          : `Username/email atau kata sandi salah. Sisa percobaan: ${fail.attemptsLeft}.`;
         res.status(fail.locked ? 429 : 401).json({ error: msg, attemptsLeft: fail.attemptsLeft });
         return;
       }

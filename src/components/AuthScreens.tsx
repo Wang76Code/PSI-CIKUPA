@@ -273,7 +273,7 @@ export function SignedOutLanding({
                     <div className="relative flex items-center justify-center">
                       <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
                       <span className="px-2.5 text-[11px] text-[#6B7280] dark:text-[#9CA3AF] bg-white dark:bg-[#14171C] whitespace-nowrap">
-                        atau khusus tim pemilu
+                        atau tim pemilu / koordinasi rapat
                       </span>
                       <span className="w-full border-t border-[#E4E7EC] dark:border-[#262B35]" />
                     </div>
@@ -284,10 +284,10 @@ export function SignedOutLanding({
                       className={`${btnSecondary} w-full py-2.5`}
                     >
                       {isSigningInElection ? <Loader2 className="h-4 w-4 animate-spin text-[#C81E2B]" /> : <Vote className="h-4 w-4 text-[#C81E2B]" />}
-                      <span>{isSigningInElection ? 'Memverifikasi...' : 'Masuk Modul Pemilu (Saksi / BAPILU)'}</span>
+                      <span>{isSigningInElection ? 'Memverifikasi...' : 'Masuk Modul Pemilu / Koordinasi Rapat'}</span>
                     </button>
                     <p className="text-[11px] text-[#6B7280] dark:text-[#9CA3AF] leading-snug text-center">
-                      Untuk Saksi TPS &amp; tim BAPILU tanpa perlu akses file Google Sheets organisasi.
+                      Untuk Saksi TPS, tim BAPILU, serta pengurus undangan Koordinasi &amp; Rapat tanpa perlu akses file Google Sheets.
                     </p>
                   </div>
                 )}
@@ -820,15 +820,15 @@ export function SpreadsheetConnectScreen({
         {onEnterElectionOnly && (
           <div className="pt-4 border-t border-[#E4E7EC] dark:border-[#262B35] flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
             <p className="text-xs text-[#6B7280] dark:text-[#9CA3AF]">
-              {electionReadyLabel || 'Akses Modul Pemilu (BAPILU & Saksi) siap digunakan tanpa menghubungkan Sheets.'}
+              {electionReadyLabel || 'Akses Modul Pemilu / Koordinasi & Rapat siap digunakan tanpa menghubungkan Sheets.'}
             </p>
             <button
               type="button"
               onClick={onEnterElectionOnly}
-              className={`${btnSecondary} text-xs py-1.5 px-3`}
+              className={`${btnSecondary} text-xs py-1.5 px-3 whitespace-nowrap shrink-0`}
             >
               <Vote className="h-3.5 w-3.5 text-[#C81E2B]" />
-              Lanjut ke Modul Pemilu
+              Buka Modul
             </button>
           </div>
         )}
@@ -900,7 +900,8 @@ export function AppLoginScreen({
         setLocalError('Nama lengkap minimal 2 karakter.');
         return;
       }
-      if (username.trim().length < 3 || !/^[a-zA-Z0-9._-]+$/.test(username.trim())) {
+      const cleanUser = username.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^@+/, '').trim();
+      if (cleanUser.length < 3 || !/^[a-zA-Z0-9._-]+$/.test(cleanUser)) {
         setLocalError('Username minimal 3 karakter (huruf, angka, titik, underscore, atau strip).');
         return;
       }
@@ -913,12 +914,13 @@ export function AppLoginScreen({
         return;
       }
       if (spreadsheetInfo.needsBootstrap) {
-        onBootstrap(namaLengkap.trim(), username.trim(), password);
+        onBootstrap(namaLengkap.trim(), cleanUser, password);
       } else if (onRegister) {
-        onRegister(namaLengkap.trim(), username.trim(), password);
+        onRegister(namaLengkap.trim(), cleanUser, password);
       }
     } else {
-      onLogin(username.trim(), password);
+      const cleanLogin = username.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^@+/, '').trim();
+      onLogin(cleanLogin, password);
     }
   };
 
@@ -1014,7 +1016,9 @@ export function AppLoginScreen({
           )}
 
           <div>
-            <label htmlFor="auth-user" className={labelClass}>Username</label>
+            <label htmlFor="auth-user" className={labelClass}>
+              {showNewAccountFields ? 'Username' : 'Username atau Email Disetujui'}
+            </label>
             <input
               id="auth-user"
               type="text"
@@ -1022,7 +1026,11 @@ export function AppLoginScreen({
               autoComplete="username"
               value={username}
               onChange={(e) => setUsername(e.target.value)}
-              placeholder={isRegisterMode ? 'contoh: budi.cikupa' : 'admin.cikupa'}
+              placeholder={
+                showNewAccountFields
+                  ? 'contoh: budi.cikupa'
+                  : 'admin.cikupa atau nama@gmail.com'
+              }
               className={inputClass}
             />
           </div>
@@ -1117,12 +1125,16 @@ export function ElectionAccessGateScreen({
   displayName,
   isBootstrapCandidate,
   pendingInvite,
+  coordPendingInvite,
+  coordCanBootstrap,
   isDeactivated,
+  isCoordDeactivated,
   loading,
   busy,
   error,
   onBootstrapAdmin,
   onClaimInvite,
+  onActivateCoord,
   onRetry,
   onConnectSheets,
   onSignOutGoogle,
@@ -1132,12 +1144,16 @@ export function ElectionAccessGateScreen({
   displayName: string;
   isBootstrapCandidate: boolean;
   pendingInvite: ElectionInviteDoc | null;
+  coordPendingInvite?: { role: string; villageName?: string; namaLengkap?: string } | null;
+  coordCanBootstrap?: boolean;
   isDeactivated: boolean;
+  isCoordDeactivated?: boolean;
   loading: boolean;
   busy: boolean;
   error: string | null;
   onBootstrapAdmin: (namaLengkap: string) => void;
   onClaimInvite: (namaLengkap: string) => void;
+  onActivateCoord?: () => void;
   onRetry: () => void;
   onConnectSheets: () => void;
   onSignOutGoogle: () => void;
@@ -1195,10 +1211,36 @@ export function ElectionAccessGateScreen({
 
         {error && <ErrorBanner message={error} />}
 
-        {isDeactivated ? (
+        {isDeactivated && !coordPendingInvite && !coordCanBootstrap ? (
           <p className="text-sm text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed text-center">
             Akses akun Anda pada Modul Pemilu &amp; Badan Saksi saat ini berstatus <strong>Nonaktif</strong>. Hubungi Administrator Partai atau Ketua BAPILU untuk mengaktifkannya kembali.
           </p>
+        ) : isCoordDeactivated && !pendingInvite && !isBootstrapCandidate ? (
+          <p className="text-sm text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed text-center">
+            Akses akun Anda pada Modul Koordinasi &amp; Rapat saat ini berstatus <strong>Nonaktif</strong>. Hubungi Super Administrator DPC Cikupa untuk mengaktifkannya kembali.
+          </p>
+        ) : coordPendingInvite && onActivateCoord ? (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-[#C81E2B]/30 bg-[#FEF2F2]/60 dark:bg-[#2F1518]/30 p-3.5 space-y-1.5 text-xs">
+              <p className="font-semibold text-[#C81E2B] dark:text-[#F87171]">
+                Undangan Modul Koordinasi &amp; Rapat Ditemukan
+              </p>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#6B7280] dark:text-[#9CA3AF]">Peran</span>
+                <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] text-right">{coordPendingInvite.role}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-[#6B7280] dark:text-[#9CA3AF]">Wilayah</span>
+                <span className="font-medium text-[#111827] dark:text-[#F3F4F6] text-right">
+                  {coordPendingInvite.villageName || 'Seluruh DPC Cikupa'}
+                </span>
+              </div>
+            </div>
+            <button type="button" disabled={busy} onClick={onActivateCoord} className={`${btnPrimary} w-full`}>
+              {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+              Aktifkan Modul Koordinasi &amp; Rapat
+            </button>
+          </div>
         ) : isBootstrapCandidate ? (
           <form
             onSubmit={(e) => {
@@ -1270,7 +1312,7 @@ export function ElectionAccessGateScreen({
         ) : (
           <div className="space-y-3.5 text-center">
             <p className="text-sm text-[#4B5563] dark:text-[#9CA3AF] leading-relaxed">
-              Email Google ini belum memiliki undangan pada Modul Pemilu &amp; Badan Saksi. Kirimkan alamat email di bawah kepada Administrator untuk mendapatkan undangan akses.
+              Email Google ini belum memiliki undangan pada Modul Pemilu maupun Koordinasi &amp; Rapat. Kirimkan alamat email di bawah kepada Administrator untuk mendapatkan undangan akses.
             </p>
             <div className="flex items-center gap-2 rounded-lg border border-[#E4E7EC] dark:border-[#262B35] bg-[#F8F9FA] dark:bg-[#1C2028] px-3 py-2">
               <span className="text-xs font-mono text-[#111827] dark:text-[#F3F4F6] truncate flex-1 text-left">

@@ -32,6 +32,7 @@ import {
 import type { SafeUser, UserPermissions } from '../shared/schema';
 import type { ElectionPermissions, ElectionUserDoc } from '../shared/electionSchema';
 import { formatElectionScopeBadge } from '../shared/electionSchema';
+import type { CoordPermissions, CoordUserDoc } from '../shared/coordinationSchema';
 import { apiRequest } from '../lib/api';
 import { PsiLogo } from './PsiLogo';
 import { PWAInstallButton } from './PWAInstallButton';
@@ -45,6 +46,12 @@ export type RouteKey =
   | 'wilayah'
   | 'rapat'
   | 'absensi'
+  | 'koord-dashboard'
+  | 'koord-struktur'
+  | 'koord-rapat'
+  | 'koord-tindak-lanjut'
+  | 'koord-laporan'
+  | 'koord-akses'
   | 'master-pemilu'
   | 'akses-pemilu'
   | 'audit-pemilu'
@@ -55,10 +62,11 @@ export type RouteKey =
   | 'log'
   | 'pengaturan';
 
-export type NavGroup = 'Organisasi' | 'BAPILU & Pemilu' | 'Sistem & Laporan';
+export type NavGroup = 'Organisasi' | 'Koordinasi & Rapat' | 'BAPILU & Pemilu' | 'Sistem & Laporan';
 
 const NAV_GROUP_ORDER: readonly NavGroup[] = [
   'Organisasi',
+  'Koordinasi & Rapat',
   'BAPILU & Pemilu',
   'Sistem & Laporan',
 ];
@@ -70,7 +78,8 @@ interface NavItem {
   icon: ComponentType<{ className?: string }>;
   requiresSheets?: boolean;
   requiresElection?: boolean;
-  visible?: (p: UserPermissions, ep?: ElectionPermissions) => boolean;
+  requiresCoord?: boolean;
+  visible?: (p: UserPermissions, ep?: ElectionPermissions, cp?: CoordPermissions) => boolean;
 }
 
 export const NAV_ITEMS: NavItem[] = [
@@ -80,8 +89,15 @@ export const NAV_ITEMS: NavItem[] = [
   { key: 'pengurus-dprt', label: 'Pengurus DPRt', group: 'Organisasi', icon: Network, requiresSheets: true },
   { key: 'jabatan', label: 'Master Jabatan', group: 'Organisasi', icon: Award, requiresSheets: true },
   { key: 'wilayah', label: 'Data Wilayah', group: 'Organisasi', icon: MapPin, requiresSheets: true },
-  { key: 'rapat', label: 'Rapat', group: 'Organisasi', icon: CalendarDays, requiresSheets: true },
-  { key: 'absensi', label: 'Absensi', group: 'Organisasi', icon: ClipboardCheck, requiresSheets: true },
+  { key: 'rapat', label: 'Rapat (Sheets)', group: 'Organisasi', icon: CalendarDays, requiresSheets: true },
+  { key: 'absensi', label: 'Absensi (Sheets)', group: 'Organisasi', icon: ClipboardCheck, requiresSheets: true },
+
+  { key: 'koord-dashboard', label: 'Monitoring Rapat', group: 'Koordinasi & Rapat', icon: LayoutDashboard, requiresCoord: true },
+  { key: 'koord-struktur', label: 'Struktur Organisasi', group: 'Koordinasi & Rapat', icon: Network, requiresCoord: true },
+  { key: 'koord-rapat', label: 'Manajemen Rapat', group: 'Koordinasi & Rapat', icon: CalendarDays, requiresCoord: true },
+  { key: 'koord-tindak-lanjut', label: 'Tindak Lanjut', group: 'Koordinasi & Rapat', icon: ClipboardCheck, requiresCoord: true },
+  { key: 'koord-laporan', label: 'Laporan Rapat', group: 'Koordinasi & Rapat', icon: FileBarChart2, requiresCoord: true },
+  { key: 'koord-akses', label: 'Akses & Audit Rapat', group: 'Koordinasi & Rapat', icon: ShieldCheck, requiresCoord: true },
 
   {
     key: 'master-pemilu',
@@ -120,6 +136,10 @@ export function isElectionRoute(route: RouteKey): boolean {
   return route === 'master-pemilu' || route === 'akses-pemilu' || route === 'audit-pemilu';
 }
 
+export function isCoordRoute(route: RouteKey): boolean {
+  return route.startsWith('koord-');
+}
+
 interface SearchResults {
   anggota: Array<{ idAnggota: string; namaLengkap: string; desaKelurahan: string; statusKeanggotaan: string }>;
   dpc: Array<{ idAnggota: string; namaLengkap: string; jabatan: string }>;
@@ -153,6 +173,8 @@ export function Layout({
   sheetsConnected = true,
   electionUser,
   electionPermissions,
+  coordUser,
+  coordPermissions,
   onConnectSheets,
   children,
 }: {
@@ -172,6 +194,8 @@ export function Layout({
   sheetsConnected?: boolean;
   electionUser?: ElectionUserDoc | null;
   electionPermissions?: ElectionPermissions;
+  coordUser?: CoordUserDoc | null;
+  coordPermissions?: CoordPermissions;
   onConnectSheets?: () => void;
   children: ReactNode;
 }) {
@@ -228,7 +252,8 @@ export function Layout({
   const visibleItems = NAV_ITEMS.filter((item) => {
     if (item.requiresSheets && !sheetsConnected) return false;
     if (item.requiresElection && !electionPermissions?.isActive) return false;
-    if (item.visible && !item.visible(permissions, electionPermissions)) return false;
+    if (item.requiresCoord && !coordPermissions?.isActive && !coordUser) return false;
+    if (item.visible && !item.visible(permissions, electionPermissions, coordPermissions)) return false;
     return true;
   });
 
@@ -398,7 +423,11 @@ export function Layout({
             </button>
             <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-sm min-w-0">
               <span className="hidden sm:inline text-[#6B7280] dark:text-[#9CA3AF] whitespace-nowrap">
-                {currentNav?.group === 'BAPILU & Pemilu' ? 'BAPILU & Pemilu' : 'SIMO PSI'}
+                {currentNav?.group === 'BAPILU & Pemilu'
+                  ? 'BAPILU & Pemilu'
+                  : currentNav?.group === 'Koordinasi & Rapat'
+                    ? 'Koordinasi & Rapat'
+                    : 'SIMO PSI'}
               </span>
               <span className="hidden sm:inline text-[#D0D5DD] dark:text-[#343B48]">/</span>
               <span className="font-semibold text-[#111827] dark:text-[#F3F4F6] truncate">

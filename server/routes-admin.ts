@@ -947,9 +947,19 @@ export function registerAdminRoutes(router: Router): void {
         return;
       }
       const schema = z.object({
-        namaLengkap: z.string().trim().min(2).max(120),
-        username: z.string().trim().min(3).max(60).regex(/^[a-zA-Z0-9._-]+$/),
-        password: z.string().min(8).max(128),
+        namaLengkap: z.string().trim().min(2, 'Nama lengkap minimal 2 karakter').max(120),
+        username: z.preprocess(
+          (val) =>
+            typeof val === 'string'
+              ? val.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^@+/, '').trim()
+              : val,
+          z
+            .string()
+            .min(3, 'Username minimal 3 karakter')
+            .max(60)
+            .regex(/^[a-zA-Z0-9._-]+$/, 'Username hanya boleh huruf, angka, titik, underscore, atau strip'),
+        ),
+        password: z.string().min(8, 'Kata sandi minimal 8 karakter').max(128),
         role: z.enum(ROLES),
         wilayahAkses: z.string().trim().max(80).default('SEMUA'),
         statusAkun: z.enum(['Aktif', 'Nonaktif']).default('Aktif'),

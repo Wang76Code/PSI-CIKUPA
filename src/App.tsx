@@ -11,6 +11,14 @@ import {
 } from './shared/schema';
 import type { ElectionInviteDoc, ElectionUserDoc } from './shared/electionSchema';
 import { getElectionPermissions } from './shared/electionSchema';
+import type { CoordInviteDoc, CoordUserDoc } from './shared/coordinationSchema';
+import { getCoordPermissions } from './shared/coordinationSchema';
+import {
+  activateCoordSuperAdmin,
+  claimCoordInvite,
+  loadMyCoordAccess,
+  recordCoordLogin,
+} from './lib/coordinationClient';
 import {
   GOOGLE_CLOUD_PROJECT_NUMBER,
   formatFirebaseAuthError,
@@ -41,7 +49,7 @@ import {
   SpreadsheetConnectScreen,
 } from './components/AuthScreens';
 import type { DriveScopeIssue, SpreadsheetDiscoveryResult } from './components/AuthScreens';
-import { Layout, isElectionRoute } from './components/Layout';
+import { Layout, isCoordRoute, isElectionRoute } from './components/Layout';
 import type { RouteKey } from './components/Layout';
 import {
   ConfirmDialog,
@@ -75,6 +83,12 @@ import type { SettingsTab } from './pages/SettingsPage';
 import { MasterPemiluPage } from './pages/MasterPemiluPage';
 import { AksesPemiluPage } from './pages/AksesPemiluPage';
 import { AuditPemiluPage } from './pages/AuditPemiluPage';
+import { KoordinasiDashboardPage } from './pages/KoordinasiDashboardPage';
+import { StrukturOrganisasiPage } from './pages/StrukturOrganisasiPage';
+import { ManajemenRapatPage } from './pages/ManajemenRapatPage';
+import { TindakLanjutPage } from './pages/TindakLanjutPage';
+import { LaporanKoordinasiPage } from './pages/LaporanKoordinasiPage';
+import { AksesKoordinasiPage } from './pages/AksesKoordinasiPage';
 
 interface SpreadsheetInfo {
   spreadsheetId: string;
@@ -209,6 +223,21 @@ export default function App() {
   const electionSeqRef = useRef(0);
   const activeElectionProfileRef = useRef<ElectionUserDoc | null>(null);
 
+  // Coordination & Meeting Management (Firestore) access state
+  const [coordProfile, setCoordProfile] = useState<CoordUserDoc | null>(null);
+  const [coordPendingInvite, setCoordPendingInvite] = useState<CoordInviteDoc | null>(null);
+  const [coordCanBootstrap, setCoordCanBootstrap] = useState(false);
+  const [coordBusy, setCoordBusy] = useState(false);
+  const [dismissCoordBanner, setDismissCoordBanner] = useState(false);
+  const [autoOpenMeetingId, setAutoOpenMeetingId] = useState<string | undefined>(() => {
+    try {
+      const p = new URLSearchParams(window.location.search);
+      return p.get('checkin') || undefined;
+    } catch {
+      return undefined;
+    }
+  });
+
   const [savedSpreadsheetId, setSavedSpreadsheetId] = useState<string>(readSavedSpreadsheetId);
   const [spreadsheetInfo, setSpreadsheetInfo] = useState<SpreadsheetInfo | null>(null);
   const [autoConnecting, setAutoConnecting] = useState(false);
@@ -256,9 +285,67 @@ export default function App() {
     [activeElectionProfile],
   );
 
+  const activeCoordProfile =
+    coordProfile && coordProfile.status === 'Aktif' ? coordProfile : null;
+  const coordPermissions = useMemo(
+    () => getCoordPermissions(activeCoordProfile),
+    [activeCoordProfile],
+  );
+
   useEffect(() => {
     activeElectionProfileRef.current = activeElectionProfile;
   }, [activeElectionProfile]);
+
+  const refreshCoordAccess = useCallback(async (user: FirebaseUser) => {
+    try {
+      const access = await loadMyCoordAccess(user);
+      setCoordProfile(access.profile);
+      setCoordPendingInvite(access.pendingInvite);
+      setCoordCanBootstrap(access.isBootstrapCandidate || access.isElectionAdminCandidate);
+      if (access.profile?.status === 'Aktif') {
+        void recordCoordLogin(access.profile);
+      }
+      if (autoOpenMeetingId && access.profile?.status === 'Aktif') {
+        setActiveRoute('koord-rapat');
+      }
+      return access;
+    } catch {
+      // Non-blocking: module stays hidden until activated
+      return null;
+    }
+  }, [autoOpenMeetingId]);
+
+  useEffect(() => {
+    if (googleUser) {
+      void refreshCoordAccess(googleUser);
+    } else {
+      setCoordProfile(null);
+      setCoordPendingInvite(null);
+      setCoordCanBootstrap(false);
+    }
+  }, [googleUser, refreshCoordAccess]);
+
+  const handleActivateCoord = async () => {
+    if (!googleUser) return;
+    setCoordBusy(true);
+    try {
+      let profile: CoordUserDoc;
+      if (coordPendingInvite) {
+        profile = await claimCoordInvite(googleUser, coordPendingInvite);
+      } else {
+        profile = await activateCoordSuperAdmin(googleUser);
+      }
+      setCoordProfile(profile);
+      setCoordPendingInvite(null);
+      setCoordCanBootstrap(false);
+      notify('success', `Modul Koordinasi & Rapat aktif sebagai ${profile.role}.`);
+      setActiveRoute(autoOpenMeetingId ? 'koord-rapat' : 'koord-dashboard');
+    } catch (err) {
+      notify('error', formatUserFriendlyFirestoreError(err));
+    } finally {
+      setCoordBusy(false);
+    }
+  };
 
   const notify = useCallback((type: 'success' | 'error' | 'info', message: string) => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
@@ -498,27 +585,38 @@ export default function App() {
           return;
         }
 
-        // No in-memory Workspace OAuth token (page reload or Election-only login).
+        // No in-memory Workspace OAuth token (page reload or Election/Coordination-only login).
         const preferredMode = readAuthMode();
-        void refreshElectionAccess(user).then((access) => {
-          const hasElectionPath = Boolean(
-            access &&
-              ((access.profile && access.profile.status === 'Aktif') ||
-                access.pendingInvite ||
-                access.isBootstrapCandidate),
-          );
-          if (preferredMode === 'election' || hasElectionPath) {
-            setElectionOnlyMode(true);
-            setNeedsAuth(false);
-            if (access?.profile?.status === 'Aktif') {
-              setActiveRoute((r) => (isElectionRoute(r) ? r : 'master-pemilu'));
+        void Promise.all([refreshElectionAccess(user), refreshCoordAccess(user)]).then(
+          ([access, coordAccess]) => {
+            const hasElectionPath = Boolean(
+              access &&
+                ((access.profile && access.profile.status === 'Aktif') ||
+                  access.pendingInvite ||
+                  access.isBootstrapCandidate),
+            );
+            const hasCoordPath = Boolean(
+              coordAccess &&
+                ((coordAccess.profile && coordAccess.profile.status === 'Aktif') ||
+                  coordAccess.pendingInvite ||
+                  coordAccess.isBootstrapCandidate ||
+                  coordAccess.isElectionAdminCandidate),
+            );
+            if (preferredMode === 'election' || hasElectionPath || hasCoordPath) {
+              setElectionOnlyMode(true);
+              setNeedsAuth(false);
+              if (access?.profile?.status === 'Aktif') {
+                setActiveRoute((r) => (isElectionRoute(r) || isCoordRoute(r) ? r : 'master-pemilu'));
+              } else if (coordAccess?.profile?.status === 'Aktif') {
+                setActiveRoute((r) => (isCoordRoute(r) ? r : 'koord-dashboard'));
+              }
+            } else {
+              // Pure-Sheets user reloaded without an OAuth token -> show normal sign-in landing.
+              setNeedsAuth(true);
             }
-          } else {
-            // Pure-Sheets user reloaded without an OAuth token -> show normal sign-in landing.
-            setNeedsAuth(true);
-          }
-          setIsCheckingAuth(false);
-        });
+            setIsCheckingAuth(false);
+          },
+        );
       },
       () => {
         lastAutoConnectTokenRef.current = null;
@@ -535,7 +633,7 @@ export default function App() {
       },
     );
     return unsub;
-  }, [runAutoConnect, refreshElectionAccess]);
+  }, [runAutoConnect, refreshElectionAccess, refreshCoordAccess]);
 
   const handleGoogleSignIn = async (forceConsent = false) => {
     appsScriptActiveRef.current = false;
@@ -650,10 +748,16 @@ export default function App() {
       setGoogleUser(res.user);
       setElectionOnlyMode(true);
       setNeedsAuth(false);
-      const access = await refreshElectionAccess(res.user);
+      const [access, coordAccess] = await Promise.all([
+        refreshElectionAccess(res.user),
+        refreshCoordAccess(res.user),
+      ]);
       if (access?.profile?.status === 'Aktif') {
         setActiveRoute('master-pemilu');
         notify('success', `Selamat datang, ${access.profile.namaLengkap}!`);
+      } else if (coordAccess?.profile?.status === 'Aktif') {
+        setActiveRoute(autoOpenMeetingId ? 'koord-rapat' : 'koord-dashboard');
+        notify('success', `Selamat datang, ${coordAccess.profile.namaLengkap}!`);
       }
     } catch (err) {
       setAuthNotice(formatFirebaseAuthError(err));
@@ -668,9 +772,11 @@ export default function App() {
     writeAuthMode('election');
     setElectionOnlyMode(true);
     if (activeElectionProfile) {
-      setActiveRoute((r) => (isElectionRoute(r) ? r : 'master-pemilu'));
+      setActiveRoute((r) => (isElectionRoute(r) || isCoordRoute(r) ? r : 'master-pemilu'));
+    } else if (activeCoordProfile) {
+      setActiveRoute((r) => (isCoordRoute(r) ? r : 'koord-dashboard'));
     }
-  }, [activeElectionProfile]);
+  }, [activeElectionProfile, activeCoordProfile]);
 
   const handleConnectSheetsFromElection = useCallback(() => {
     const token = getGoogleAccessToken();
@@ -752,6 +858,10 @@ export default function App() {
     setElectionOnlyMode(false);
     setElectionError(null);
     setDismissInviteBanner(false);
+    setCoordProfile(null);
+    setCoordPendingInvite(null);
+    setCoordCanBootstrap(false);
+    setDismissCoordBanner(false);
     await googleLogout().catch(() => {});
     setNeedsAuth(true);
   };
@@ -1018,12 +1128,23 @@ export default function App() {
     });
   };
 
-  const canShortcutToElection = Boolean(activeElectionProfile || pendingInvite || isBootstrapCandidate);
+  const canShortcutToElection = Boolean(
+    activeElectionProfile ||
+      pendingInvite ||
+      isBootstrapCandidate ||
+      activeCoordProfile ||
+      coordPendingInvite ||
+      coordCanBootstrap,
+  );
   const electionShortcutLabel = activeElectionProfile
     ? `Masuk langsung ke Modul Pemilu sebagai ${activeElectionProfile.role}.`
-    : pendingInvite
-      ? `Undangan Modul Pemilu ditemukan (${pendingInvite.role}).`
-      : 'Email Anda dapat langsung mengaktifkan Super Administrator Modul Pemilu.';
+    : activeCoordProfile
+      ? `Masuk langsung ke Modul Koordinasi & Rapat sebagai ${activeCoordProfile.role}.`
+      : coordPendingInvite
+        ? `Undangan Modul Koordinasi & Rapat ditemukan (${coordPendingInvite.role}).`
+        : pendingInvite
+          ? `Undangan Modul Pemilu ditemukan (${pendingInvite.role}).`
+          : 'Email Anda dapat langsung mengaktifkan Super Administrator.';
 
   const overlays = (
     <>
@@ -1067,8 +1188,8 @@ export default function App() {
     );
   }
 
-  // Election-only standalone gate (when user chose Election mode and isn't yet an active election user)
-  if (electionOnlyMode && !activeElectionProfile) {
+  // Standalone gate (when user chose Election/Coordination mode and has neither active profile yet)
+  if (electionOnlyMode && !activeElectionProfile && !activeCoordProfile) {
     return (
       <>
         <ElectionAccessGateScreen
@@ -1076,13 +1197,22 @@ export default function App() {
           displayName={googleUser?.displayName || ''}
           isBootstrapCandidate={isBootstrapCandidate}
           pendingInvite={pendingInvite}
+          coordPendingInvite={coordPendingInvite}
+          coordCanBootstrap={coordCanBootstrap}
           isDeactivated={Boolean(electionProfile && electionProfile.status === 'Nonaktif')}
+          isCoordDeactivated={Boolean(coordProfile && coordProfile.status === 'Nonaktif')}
           loading={electionLoading}
-          busy={electionBusy}
+          busy={electionBusy || coordBusy}
           error={electionError}
           onBootstrapAdmin={(nama) => void handleBootstrapElectionAdmin(nama)}
           onClaimInvite={(nama) => void handleClaimElectionInvite(nama)}
-          onRetry={() => googleUser && void refreshElectionAccess(googleUser)}
+          onActivateCoord={() => void handleActivateCoord()}
+          onRetry={() => {
+            if (googleUser) {
+              void refreshElectionAccess(googleUser);
+              void refreshCoordAccess(googleUser);
+            }
+          }}
           onConnectSheets={handleConnectSheetsFromElection}
           onSignOutGoogle={() => void handleSignOutGoogle()}
           customLogoUrl={customLogoUrl}
@@ -1160,18 +1290,33 @@ export default function App() {
   }
 
   const effectiveUser: SafeUser = appUser ?? {
-    idUser: activeElectionProfile?.uid || 'ELECTION',
-    namaLengkap: activeElectionProfile?.namaLengkap || googleUser?.displayName || 'Pengguna Pemilu',
-    username: activeElectionProfile?.email || googleUser?.email || 'pemilu',
+    idUser: activeElectionProfile?.uid || activeCoordProfile?.uid || 'USER',
+    namaLengkap:
+      activeElectionProfile?.namaLengkap ||
+      activeCoordProfile?.namaLengkap ||
+      googleUser?.displayName ||
+      'Pengguna',
+    username:
+      activeElectionProfile?.email ||
+      activeCoordProfile?.email ||
+      googleUser?.email ||
+      'pengguna',
     role: 'VIEWER',
-    tingkatAkses: 'PEMILU',
-    wilayahAkses: activeElectionProfile?.scopeName || '—',
+    tingkatAkses: activeElectionProfile ? 'PEMILU' : 'KOORDINASI',
+    wilayahAkses: activeElectionProfile?.scopeName || activeCoordProfile?.villageName || '—',
     statusAkun: 'Aktif',
     terakhirLogin: '',
     dibuatPada: '',
   };
   const effectivePermissions: UserPermissions = permissions ?? READONLY_ORG_PERMISSIONS;
-  const resolvedRoute: RouteKey = !isSheetsConnected && !isElectionRoute(activeRoute) ? 'master-pemilu' : activeRoute;
+  const resolvedRoute: RouteKey =
+    !isSheetsConnected && !isElectionRoute(activeRoute) && !isCoordRoute(activeRoute)
+      ? activeElectionProfile
+        ? 'master-pemilu'
+        : 'koord-dashboard'
+      : !isSheetsConnected && isElectionRoute(activeRoute) && !activeElectionProfile && activeCoordProfile
+        ? 'koord-dashboard'
+        : activeRoute;
 
   const shared = {
     user: effectiveUser,
@@ -1228,6 +1373,8 @@ export default function App() {
         sheetsConnected={isSheetsConnected}
         electionUser={activeElectionProfile}
         electionPermissions={electionPermissions}
+        coordUser={activeCoordProfile}
+        coordPermissions={coordPermissions}
         onConnectSheets={!isSheetsConnected ? handleConnectSheetsFromElection : undefined}
       >
         {isAppsScriptMode && (
@@ -1265,6 +1412,38 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setDismissInviteBanner(true)}
+                className="p-1 text-[#6B7280] hover:text-[#111827] dark:hover:text-white"
+                aria-label="Tutup pemberitahuan"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!activeCoordProfile && !dismissCoordBanner && (coordCanBootstrap || Boolean(coordPendingInvite)) && (
+          <div className="mb-4 rounded-lg border border-[#C81E2B]/30 bg-[#FEF2F2]/60 dark:bg-[#2F1518]/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1 text-sm">
+              <ShieldCheck className="h-4 w-4 text-[#C81E2B] shrink-0" />
+              <p className="text-xs sm:text-sm text-[#374151] dark:text-[#D1D5DB]">
+                {coordPendingInvite
+                  ? `Undangan Modul Koordinasi & Rapat ditemukan (${coordPendingInvite.role}). Aktifkan untuk mengelola rapat, QR absensi, notulen & tindak lanjut.`
+                  : 'Modul Sistem Informasi Koordinasi dan Konsolidasi PSI DPC Cikupa siap diaktifkan untuk akun administrator Anda.'}
+              </p>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={coordBusy}
+                onClick={() => void handleActivateCoord()}
+                className={`${btnPrimary} text-xs py-1.5 px-3`}
+              >
+                {coordBusy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Aktifkan Modul Rapat
+              </button>
+              <button
+                type="button"
+                onClick={() => setDismissCoordBanner(true)}
                 className="p-1 text-[#6B7280] hover:text-[#111827] dark:hover:text-white"
                 aria-label="Tutup pemberitahuan"
               >
@@ -1353,6 +1532,54 @@ export default function App() {
           ) : (
             <EmptyState title="Akses Terbatas" description="Halaman audit & skema pemilu hanya tersedia untuk Administrator, Auditor, atau Ketua BAPILU." />
           ))}
+
+        {/* Coordination & Meeting Management Modules (Firestore) */}
+        {resolvedRoute === 'koord-dashboard' && activeCoordProfile && (
+          <KoordinasiDashboardPage
+            coordUser={activeCoordProfile}
+            onNavigateMeetings={() => setActiveRoute('koord-rapat')}
+            onNavigateTasks={() => setActiveRoute('koord-tindak-lanjut')}
+            onNavigateStructure={() => setActiveRoute('koord-struktur')}
+            notify={notify}
+          />
+        )}
+        {resolvedRoute === 'koord-struktur' && activeCoordProfile && (
+          <StrukturOrganisasiPage coordUser={activeCoordProfile} notify={notify} confirm={confirm} />
+        )}
+        {resolvedRoute === 'koord-rapat' && activeCoordProfile && (
+          <ManajemenRapatPage
+            coordUser={activeCoordProfile}
+            autoOpenMeetingId={autoOpenMeetingId}
+            onClearAutoOpen={() => {
+              setAutoOpenMeetingId(undefined);
+              try {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('checkin');
+                url.searchParams.delete('code');
+                window.history.replaceState({}, '', url.toString());
+              } catch {
+                // ignore
+              }
+            }}
+            openPrintPreview={shared.openPrintPreview}
+            notify={notify}
+            confirm={confirm}
+          />
+        )}
+        {resolvedRoute === 'koord-tindak-lanjut' && activeCoordProfile && (
+          <TindakLanjutPage coordUser={activeCoordProfile} openPrintPreview={shared.openPrintPreview} notify={notify} />
+        )}
+        {resolvedRoute === 'koord-laporan' && activeCoordProfile && (
+          <LaporanKoordinasiPage
+            coordUser={activeCoordProfile}
+            sheetsConnected={isSheetsConnected}
+            openPrintPreview={shared.openPrintPreview}
+            notify={notify}
+          />
+        )}
+        {resolvedRoute === 'koord-akses' && activeCoordProfile && (
+          <AksesKoordinasiPage coordUser={activeCoordProfile} notify={notify} confirm={confirm} />
+        )}
       </Layout>
 
       {/* Change Password Modal (SIMO Sheets only) */}
