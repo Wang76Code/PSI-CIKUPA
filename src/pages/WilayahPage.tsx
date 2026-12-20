@@ -110,11 +110,18 @@ export function WilayahPage({ permissions, refreshKey, customLogoUrl, notify, co
   };
 
   const buildWilayahTable = () => {
-    const columns = ['No', 'Kode', 'Desa / Kelurahan', 'Total', 'Aktif', 'Belum Verifikasi', 'Tidak Aktif', 'L', 'P', 'DPRt'];
-    const rows = items.map((w, i) => [
-      i + 1, w.kodeDesa, w.desaKelurahan, w.totalAnggota ?? 0, w.aktif ?? 0,
-      w.belumVerifikasi ?? 0, w.tidakAktif ?? 0, w.lakiLaki ?? 0, w.perempuan ?? 0, w.jumlahDprt ?? 0,
-    ]);
+    const columns = ['No', 'Kode', 'Desa / Kelurahan', 'Total', 'Aktif', 'Belum Verifikasi', 'Tidak Aktif', 'L', '% L', 'P', '% P', 'DPRt'];
+    const rows = items.map((w, i) => {
+      const lCount = w.lakiLaki ?? 0;
+      const pCount = w.perempuan ?? 0;
+      const gTotal = lCount + pCount;
+      const lPct = gTotal > 0 ? `${((lCount / gTotal) * 100).toFixed(1)}%` : '0.0%';
+      const pPct = gTotal > 0 ? `${((pCount / gTotal) * 100).toFixed(1)}%` : '0.0%';
+      return [
+        i + 1, w.kodeDesa, w.desaKelurahan, w.totalAnggota ?? 0, w.aktif ?? 0,
+        w.belumVerifikasi ?? 0, w.tidakAktif ?? 0, lCount, lPct, pCount, pPct, w.jumlahDprt ?? 0,
+      ];
+    });
     return {
       columns,
       rows,
@@ -205,7 +212,21 @@ export function WilayahPage({ permissions, refreshKey, customLogoUrl, notify, co
                     <td className="px-4 py-2.5 text-right font-mono text-[#15803D] dark:text-[#4ADE80]">{w.aktif ?? 0}</td>
                     <td className="px-4 py-2.5 text-right font-mono text-[#B45309] dark:text-[#FBBF24]">{w.belumVerifikasi ?? 0}</td>
                     <td className="px-4 py-2.5 text-right font-mono text-[#B91C1C] dark:text-[#F87171]">{w.tidakAktif ?? 0}</td>
-                    <td className="px-4 py-2.5 text-right font-mono text-xs">{w.lakiLaki ?? 0} / {w.perempuan ?? 0}</td>
+                    <td className="px-4 py-2.5 text-right font-mono text-xs whitespace-nowrap">
+                      {(() => {
+                        const lCount = w.lakiLaki ?? 0;
+                        const pCount = w.perempuan ?? 0;
+                        const gTotal = lCount + pCount;
+                        const lPct = gTotal > 0 ? ((lCount / gTotal) * 100).toFixed(1) : '0.0';
+                        const pPct = gTotal > 0 ? ((pCount / gTotal) * 100).toFixed(1) : '0.0';
+                        return (
+                          <div className="leading-tight">
+                            <div>{lCount} / {pCount}</div>
+                            <div className="text-[10px] text-[#6B7280] dark:text-[#9CA3AF]">{lPct}% / {pPct}%</div>
+                          </div>
+                        );
+                      })()}
+                    </td>
                     <td className="px-4 py-2.5 text-right font-mono">{w.jumlahDprt ?? 0}</td>
                     <td className="px-4 py-2.5 text-right whitespace-nowrap no-print">
                       <button type="button" onClick={() => openDetail(w.desaKelurahan)} className="p-1.5 rounded hover:bg-[#E4E7EC]/60 dark:hover:bg-[#262B35]" title="Lihat anggota & DPRt">

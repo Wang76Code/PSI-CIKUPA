@@ -141,6 +141,9 @@ export function formatFirebaseAuthError(err: unknown): string {
     case 'auth/internal-error':
       return 'Terjadi kendala sementara di jendela login Google. Pastikan cookie pihak ketiga diizinkan atau coba buka aplikasi di tab baru.';
     default:
+      if (code === 'auth/access-denied' || msg.toLowerCase().includes('access_denied')) {
+        return `Akses login Google diblokir (Testing mode). Admin proyek perlu membuka Google Cloud Console (${FIREBASE_PROJECT_ID || 'proyek Anda'}) → Auth Platform → Audience, lalu menambahkan email Anda ke Test users atau klik Publish app → Confirm.`;
+      }
       if (msg.includes('popup')) {
         return 'Login Google dibatalkan atau jendela pop-up diblokir. Izinkan pop-up lalu coba lagi.';
       }

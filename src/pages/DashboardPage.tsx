@@ -104,12 +104,16 @@ export function DashboardPage({
 
   const { kpis, charts, rekapDesa, auditHint, recentLogs } = data;
   const totalGender = kpis.lakiLaki + kpis.perempuan;
+  const formatPct = (part: number, whole: number) =>
+    whole > 0 ? `${((part / whole) * 100).toFixed(1)}%` : '0.0%';
+  const lakiPct = formatPct(kpis.lakiLaki, totalGender);
+  const perempuanPct = formatPct(kpis.perempuan, totalGender);
   const totalStatus = kpis.anggotaAktif + kpis.anggotaBelumVerifikasi + kpis.anggotaTidakAktif;
   const hasMigrationHint = auditHint.unmigratedVillageRows > 0 || auditHint.unmigratedDpcRows > 0;
 
   const buildSummarySpec = () => {
     const dateStr = new Date().toISOString().slice(0, 10);
-    const totalPct = kpis.totalAnggota > 0 ? ((kpis.anggotaAktif / kpis.totalAnggota) * 100).toFixed(1) : '0.0';
+    const totalPct = formatPct(kpis.anggotaAktif, kpis.totalAnggota);
     return {
       kind: 'table' as const,
       filename: `ringkasan-organisasi-psi-cikupa-${dateStr}.pdf`,
@@ -120,17 +124,19 @@ export function DashboardPage({
         { label: 'Anggota Aktif', value: kpis.anggotaAktif },
         { label: 'Belum Verifikasi', value: kpis.anggotaBelumVerifikasi },
         { label: 'Tidak Aktif', value: kpis.anggotaTidakAktif },
-        { label: 'Laki-laki', value: kpis.lakiLaki },
-        { label: 'Perempuan', value: kpis.perempuan },
+        { label: 'Laki-laki', value: `${kpis.lakiLaki} (${lakiPct})` },
+        { label: 'Perempuan', value: `${kpis.perempuan} (${perempuanPct})` },
         { label: 'Pengurus DPC', value: kpis.totalPengurusDpc },
         { label: 'Pengurus DPRt', value: kpis.totalPengurusDprt },
       ],
-      columns: ['No', 'Desa / Kelurahan', 'Kode', 'Total', 'Aktif', 'Belum Verif.', 'Tidak Aktif', 'L', 'P', '% Aktif', 'DPRt'],
+      columns: ['No', 'Desa / Kelurahan', 'Kode', 'Total', 'Aktif', 'Belum Verif.', 'Tidak Aktif', 'L (%)', 'P (%)', '% Aktif', 'DPRt'],
       rows: [
         ...rekapDesa.map((w, idx) => {
           const total = w.totalAnggota ?? 0;
           const aktif = w.aktif ?? 0;
-          const pct = total > 0 ? ((aktif / total) * 100).toFixed(1) : '0.0';
+          const lCount = w.lakiLaki ?? 0;
+          const pCount = w.perempuan ?? 0;
+          const gTotal = lCount + pCount;
           return [
             idx + 1,
             w.desaKelurahan,
@@ -139,9 +145,9 @@ export function DashboardPage({
             aktif,
             w.belumVerifikasi ?? 0,
             w.tidakAktif ?? 0,
-            w.lakiLaki ?? 0,
-            w.perempuan ?? 0,
-            `${pct}%`,
+            `${lCount} (${formatPct(lCount, gTotal)})`,
+            `${pCount} (${formatPct(pCount, gTotal)})`,
+            formatPct(aktif, total),
             w.jumlahDprt ?? 0,
           ];
         }),
@@ -153,9 +159,9 @@ export function DashboardPage({
           kpis.anggotaAktif,
           kpis.anggotaBelumVerifikasi,
           kpis.anggotaTidakAktif,
-          kpis.lakiLaki,
-          kpis.perempuan,
-          `${totalPct}%`,
+          `${kpis.lakiLaki} (${lakiPct})`,
+          `${kpis.perempuan} (${perempuanPct})`,
+          totalPct,
           kpis.totalPengurusDprt,
         ],
       ],
@@ -257,8 +263,8 @@ export function DashboardPage({
           { label: 'Anggota Aktif', value: kpis.anggotaAktif, tone: 'text-[#15803D] dark:text-[#4ADE80]' },
           { label: 'Tidak Aktif', value: kpis.anggotaTidakAktif, tone: 'text-[#B91C1C] dark:text-[#F87171]' },
           { label: 'Belum Verifikasi', value: kpis.anggotaBelumVerifikasi, tone: 'text-[#B45309] dark:text-[#FBBF24]' },
-          { label: 'Laki-laki', value: kpis.lakiLaki, tone: 'text-[#111827] dark:text-[#F3F4F6]' },
-          { label: 'Perempuan', value: kpis.perempuan, tone: 'text-[#111827] dark:text-[#F3F4F6]' },
+          { label: 'Laki-laki', value: kpis.lakiLaki, tone: 'text-[#111827] dark:text-[#F3F4F6]', pct: lakiPct },
+          { label: 'Perempuan', value: kpis.perempuan, tone: 'text-[#111827] dark:text-[#F3F4F6]', pct: perempuanPct },
           { label: 'Total Rapat', value: kpis.totalRapat, tone: 'text-[#111827] dark:text-[#F3F4F6]' },
           { label: 'Total Kegiatan', value: kpis.totalKegiatan, tone: 'text-[#111827] dark:text-[#F3F4F6]' },
           { label: 'Total Kehadiran', value: kpis.totalKehadiran, tone: 'text-[#111827] dark:text-[#F3F4F6]' },
@@ -268,6 +274,11 @@ export function DashboardPage({
             <p className={`mt-1 font-mono text-xl font-semibold tabular-nums ${item.tone}`}>
               {item.value.toLocaleString('id-ID')}
             </p>
+            {'pct' in item && item.pct && (
+              <p className="mt-0.5 font-mono text-[11px] text-[#6B7280] dark:text-[#9CA3AF] tabular-nums">
+                {item.pct}
+              </p>
+            )}
           </div>
         ))}
       </div>
@@ -300,7 +311,14 @@ export function DashboardPage({
         </div>
 
         <div className="lg:col-span-4">
-          <ChartPanel title="Perbandingan Jenis Kelamin" subtitle={totalGender > 0 ? `${Math.round((kpis.lakiLaki / totalGender) * 100)}% L · ${Math.round((kpis.perempuan / totalGender) * 100)}% P` : 'Belum ada data'}>
+          <ChartPanel
+            title="Perbandingan Jenis Kelamin"
+            subtitle={
+              totalGender > 0
+                ? `${lakiPct} L (${kpis.lakiLaki.toLocaleString('id-ID')}) · ${perempuanPct} P (${kpis.perempuan.toLocaleString('id-ID')})`
+                : 'Belum ada data'
+            }
+          >
             {totalGender === 0 ? (
               <EmptyState title="Belum ada data" description="Distribusi gender akan muncul setelah data anggota terisi." />
             ) : (
@@ -312,8 +330,22 @@ export function DashboardPage({
                         <Cell key={i} fill={GENDER_COLORS[i % GENDER_COLORS.length]} />
                       ))}
                     </Pie>
-                    <Tooltip />
-                    <Legend verticalAlign="bottom" height={28} iconType="square" />
+                    <Tooltip
+                      formatter={(value: unknown) => {
+                        const num = Number(value ?? 0);
+                        return `${num.toLocaleString('id-ID')} (${formatPct(num, totalGender)})`;
+                      }}
+                    />
+                    <Legend
+                      verticalAlign="bottom"
+                      height={28}
+                      iconType="square"
+                      formatter={(value: string) => {
+                        const row = charts.gender.find((g) => g.name === value);
+                        const num = row?.value ?? 0;
+                        return `${value} (${formatPct(num, totalGender)})`;
+                      }}
+                    />
                   </PieChart>
                 </ResponsiveContainer>
               </div>
@@ -462,7 +494,10 @@ export function DashboardPage({
               {rekapDesa.map((w, idx) => {
                 const total = w.totalAnggota ?? 0;
                 const aktif = w.aktif ?? 0;
-                const pct = total > 0 ? ((aktif / total) * 100).toFixed(1) : '0.0';
+                const lCount = w.lakiLaki ?? 0;
+                const pCount = w.perempuan ?? 0;
+                const gTotal = lCount + pCount;
+                const pct = formatPct(aktif, total);
                 return (
                   <tr
                     key={w.kodeDesa + w.desaKelurahan}
@@ -476,9 +511,15 @@ export function DashboardPage({
                     <td className="px-4 py-2.5 text-right font-mono text-[#15803D] dark:text-[#4ADE80]">{aktif}</td>
                     <td className="px-4 py-2.5 text-right font-mono text-[#B45309] dark:text-[#FBBF24]">{w.belumVerifikasi ?? 0}</td>
                     <td className="px-4 py-2.5 text-right font-mono text-[#B91C1C] dark:text-[#F87171]">{w.tidakAktif ?? 0}</td>
-                    <td className="px-4 py-2.5 text-right font-mono">{w.lakiLaki ?? 0}</td>
-                    <td className="px-4 py-2.5 text-right font-mono">{w.perempuan ?? 0}</td>
-                    <td className="px-4 py-2.5 text-right font-mono text-xs text-[#6B7280]">{pct}%</td>
+                    <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                      <span>{lCount}</span>
+                      <span className="ml-1 text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">({formatPct(lCount, gTotal)})</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                      <span>{pCount}</span>
+                      <span className="ml-1 text-[11px] text-[#6B7280] dark:text-[#9CA3AF]">({formatPct(pCount, gTotal)})</span>
+                    </td>
+                    <td className="px-4 py-2.5 text-right font-mono text-xs text-[#6B7280]">{pct}</td>
                     <td className="px-4 py-2.5 text-right font-mono">{w.jumlahDprt ?? 0}</td>
                   </tr>
                 );
@@ -491,10 +532,16 @@ export function DashboardPage({
                 <td className="px-4 py-2.5 text-right font-mono">{kpis.anggotaAktif}</td>
                 <td className="px-4 py-2.5 text-right font-mono">{kpis.anggotaBelumVerifikasi}</td>
                 <td className="px-4 py-2.5 text-right font-mono">{kpis.anggotaTidakAktif}</td>
-                <td className="px-4 py-2.5 text-right font-mono">{kpis.lakiLaki}</td>
-                <td className="px-4 py-2.5 text-right font-mono">{kpis.perempuan}</td>
+                <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                  <span>{kpis.lakiLaki}</span>
+                  <span className="ml-1 text-[11px] font-normal text-[#6B7280] dark:text-[#9CA3AF]">({lakiPct})</span>
+                </td>
+                <td className="px-4 py-2.5 text-right font-mono whitespace-nowrap">
+                  <span>{kpis.perempuan}</span>
+                  <span className="ml-1 text-[11px] font-normal text-[#6B7280] dark:text-[#9CA3AF]">({perempuanPct})</span>
+                </td>
                 <td className="px-4 py-2.5 text-right font-mono">
-                  {kpis.totalAnggota > 0 ? ((kpis.anggotaAktif / kpis.totalAnggota) * 100).toFixed(1) : '0.0'}%
+                  {formatPct(kpis.anggotaAktif, kpis.totalAnggota)}
                 </td>
                 <td className="px-4 py-2.5 text-right font-mono">{kpis.totalPengurusDprt}</td>
               </tr>

@@ -91,27 +91,49 @@ export function requireGoogleToken(req: AuthedRequest, res: Response, next: Next
   next();
 }
 
-export async function fetchGoogleTokenEmail(accessToken: string): Promise<string | null> {
-  if (!accessToken) return null;
+export type GoogleTokenEmailResult =
+  | { status: 'ok'; email: string }
+  | { status: 'unauthorized' }
+  | { status: 'unverified' }
+  | { status: 'unavailable' };
+
+async function queryGoogleUserInfo(endpoint: string, accessToken: string): Promise<GoogleTokenEmailResult> {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const res = await fetch('https://www.googleapis.com/oauth2/v3/userinfo', {
+    const res = await fetch(endpoint, {
       headers: { Authorization: `Bearer ${accessToken}` },
       signal: controller.signal,
     });
-    if (!res.ok) return null;
+    if (res.status === 401) return { status: 'unauthorized' };
+    if (!res.ok) return { status: 'unavailable' };
     const data = (await res.json()) as { email?: unknown; email_verified?: unknown };
-    if (typeof data.email !== 'string') return null;
-    const email = data.email.trim().toLowerCase();
-    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return null;
-    if (data.email_verified === false) return null;
-    return email;
+    if (typeof data.email !== 'string') return { status: 'unverified' };
+    const email = data.email.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return { status: 'unverified' };
+    if (data.email_verified === false) return { status: 'unverified' };
+    return { status: 'ok', email };
   } catch {
-    return null;
+    return { status: 'unavailable' };
   } finally {
     clearTimeout(timeout);
   }
+}
+
+export async function fetchGoogleTokenEmailResult(accessToken: string): Promise<GoogleTokenEmailResult> {
+  if (!accessToken) return { status: 'unauthorized' };
+  const primary = await queryGoogleUserInfo('https://www.googleapis.com/oauth2/v3/userinfo', accessToken);
+  if (primary.status === 'ok' || primary.status === 'unauthorized') return primary;
+  const fallback = await queryGoogleUserInfo('https://openidconnect.googleapis.com/v1/userinfo', accessToken);
+  if (fallback.status === 'ok' || fallback.status === 'unauthorized') return fallback;
+  return primary.status === 'unverified' || fallback.status === 'unverified'
+    ? { status: 'unverified' }
+    : { status: 'unavailable' };
+}
+
+export async function fetchGoogleTokenEmail(accessToken: string): Promise<string | null> {
+  const result = await fetchGoogleTokenEmailResult(accessToken);
+  return result.status === 'ok' ? result.email : null;
 }
 
 export function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
@@ -202,7 +224,7 @@ export function parseUsers(snapshot: CachedSnapshot): Array<{
   const table = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
   return table.rows
     .map((r) => {
-      const username = getField(r.record, 'username');
+      const username = getField(r.record, 'username').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
       if (!username) return null;
       const role = normalizeRole(getField(r.record, 'role'));
       return {
@@ -219,7 +241,7 @@ export function parseUsers(snapshot: CachedSnapshot): Array<{
           statusAkun: getField(r.record, 'statusAkun') || 'Aktif',
           terakhirLogin: getField(r.record, 'terakhirLogin'),
           dibuatPada: getField(r.record, 'dibuatPada'),
-          email: getField(r.record, 'email').trim().toLowerCase(),
+          email: getField(r.record, 'email').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase(),
           version: r.version,
         } satisfies SafeUser,
       };

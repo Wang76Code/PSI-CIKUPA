@@ -906,7 +906,7 @@ export function registerAdminRoutes(router: Router): void {
   };
 
   const normalizeApprovedEmail = (raw: string): string => {
-    const email = String(raw ?? '').trim().toLowerCase();
+    const email = String(raw ?? '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase();
     if (!email) return '';
     if (email.length > 160 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw Object.assign(

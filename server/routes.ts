@@ -69,7 +69,7 @@ import {
 import {
   cascadeMemberIdRename,
   computeWilayahStats,
-  fetchGoogleTokenEmail,
+  fetchGoogleTokenEmailResult,
   getClientIp,
   handleError,
   maskAnggotaForUser,
@@ -400,14 +400,29 @@ export function createApiRouter(): Router {
         return;
       }
 
-      const verifiedEmail = await fetchGoogleTokenEmail(req.googleToken!);
-      if (!verifiedEmail) {
+      const emailResult = await fetchGoogleTokenEmailResult(req.googleToken!);
+      if (emailResult.status === 'unauthorized') {
+        res.status(401).json({
+          error: 'Sesi Google Anda berakhir. Silakan masuk ulang dengan Google.',
+          code: 'GOOGLE_UNAUTHORIZED',
+        });
+        return;
+      }
+      if (emailResult.status === 'unavailable') {
+        res.status(503).json({
+          error: 'Layanan verifikasi email Google sedang tidak terjangkau. Silakan coba beberapa saat lagi.',
+          code: 'EMAIL_VERIFY_UNAVAILABLE',
+        });
+        return;
+      }
+      if (emailResult.status !== 'ok') {
         res.status(403).json({
           error: 'Email Google tidak dapat diverifikasi. Silakan masuk ulang dengan Google lalu coba kembali.',
           code: 'EMAIL_UNVERIFIED',
         });
         return;
       }
+      const verifiedEmail = emailResult.email;
 
       const result = await withSpreadsheetLock(sid, async () => {
         const snapshot = await loadSnapshot(sid, req.googleToken!, true);
@@ -540,6 +555,9 @@ export function createApiRouter(): Router {
   router.post('/auth/login', requireGoogleTokenUnlessAppsScript, async (req: AuthedRequest, res) => {
     try {
       const parsed = loginSchema.parse(req.body);
+      const loginUsername =
+        parsed.username.replace(/[\u200B-\u200D\uFEFF]/g, '').trim().replace(/^@+/, '').trim() ||
+        parsed.username;
       const sid = extractSpreadsheetId(parsed.spreadsheetId);
       if (!sid) {
         res.status(400).json({ error: 'ID Spreadsheet tidak valid.' });
@@ -547,7 +565,7 @@ export function createApiRouter(): Router {
       }
 
       const ip = getClientIp(req);
-      const lock = checkLoginLockout(ip, parsed.username);
+      const lock = checkLoginLockout(ip, loginUsername);
       if (lock.locked) {
         const mins = Math.ceil(lock.remainingSeconds / 60);
         res.status(429).json({
@@ -575,8 +593,8 @@ export function createApiRouter(): Router {
           });
           return;
         }
-        if (parsed.username.toLowerCase() !== envUser.toLowerCase() || !timingSafeStringEqual(parsed.password, envPass)) {
-          const fail = recordFailedLogin(ip, parsed.username);
+        if (loginUsername.toLowerCase() !== envUser.toLowerCase() || !timingSafeStringEqual(parsed.password, envPass)) {
+          const fail = recordFailedLogin(ip, loginUsername);
           const msg = fail.locked
             ? 'Username atau kata sandi salah. Akun dikunci sementara selama 15 menit.'
             : `Username atau kata sandi salah. Sisa percobaan: ${fail.attemptsLeft}.`;
@@ -584,7 +602,7 @@ export function createApiRouter(): Router {
           return;
         }
         const summary = await inspectSpreadsheetSummary(sid, '');
-        clearFailedLogins(ip, parsed.username);
+        clearFailedLogins(ip, loginUsername);
         const now = formatTimestamp();
         const safeUser: SafeUser = {
           idUser: 'USR-ENV',
@@ -608,9 +626,9 @@ export function createApiRouter(): Router {
       }
 
       // Check optional env Super Admin first (always overrides fallback hash)
-      if (envUser && envPass && parsed.username.toLowerCase() === envUser.toLowerCase()) {
+      if (envUser && envPass && loginUsername.toLowerCase() === envUser.toLowerCase()) {
         if (!timingSafeStringEqual(parsed.password, envPass)) {
-          const fail = recordFailedLogin(ip, parsed.username);
+          const fail = recordFailedLogin(ip, loginUsername);
           const msg = fail.locked
             ? 'Username atau kata sandi salah. Akun dikunci sementara selama 15 menit.'
             : `Username atau kata sandi salah. Sisa percobaan: ${fail.attemptsLeft}.`;
@@ -619,7 +637,7 @@ export function createApiRouter(): Router {
         }
         // Still verify Google access to spreadsheet
         await loadSnapshot(sid, req.googleToken!, true);
-        clearFailedLogins(ip, parsed.username);
+        clearFailedLogins(ip, loginUsername);
         const now = formatTimestamp();
         const safeUser: SafeUser = {
           idUser: 'USR-ENV',
@@ -647,11 +665,15 @@ export function createApiRouter(): Router {
         });
         return;
       }
-      const found = users.find((u) => u.user.username.toLowerCase() === parsed.username.toLowerCase());
+      const found = users.find(
+        (u) =>
+          u.user.username.toLowerCase() === parsed.username.toLowerCase() ||
+          u.user.username.toLowerCase() === loginUsername.toLowerCase(),
+      );
 
       if (!found || !(await verifyPassword(parsed.password, found.passwordHash))) {
-        const fail = recordFailedLogin(ip, parsed.username);
-        await appendActivityLog(sid, req.googleToken!, parsed.username, 'LOGIN_GAGAL', 'AUTH', 'Percobaan login dengan kredensial tidak valid.');
+        const fail = recordFailedLogin(ip, loginUsername);
+        await appendActivityLog(sid, req.googleToken!, loginUsername, 'LOGIN_GAGAL', 'AUTH', 'Percobaan login dengan kredensial tidak valid.');
         const hasAnyValidHash = users.some((u) => isRecognizedPasswordHash(u.passwordHash));
         if (!hasAnyValidHash) {
           res.status(401).json({
@@ -673,28 +695,50 @@ export function createApiRouter(): Router {
         return;
       }
 
-      const requiredEmail = (found.user.email || '').trim().toLowerCase();
+      const requiredEmail = (found.user.email || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim().toLowerCase();
       if (requiredEmail) {
-        const googleEmail = await fetchGoogleTokenEmail(req.googleToken!);
-        if (!googleEmail || googleEmail !== requiredEmail) {
-          recordFailedLogin(ip, parsed.username);
+        const emailResult = await fetchGoogleTokenEmailResult(req.googleToken!);
+        if (emailResult.status === 'unauthorized') {
+          res.status(401).json({
+            error: 'Sesi Google Anda berakhir. Silakan masuk ulang dengan Google.',
+            code: 'GOOGLE_UNAUTHORIZED',
+          });
+          return;
+        }
+        if (emailResult.status === 'unavailable') {
+          res.status(503).json({
+            error: 'Verifikasi email Google sedang gangguan sementara. Silakan coba lagi sebentar.',
+            code: 'EMAIL_VERIFY_UNAVAILABLE',
+          });
+          return;
+        }
+        if (emailResult.status !== 'ok') {
+          res.status(403).json({
+            error: 'Email Google belum dapat diverifikasi. Silakan masuk ulang dengan Google lalu coba lagi.',
+            code: 'EMAIL_UNVERIFIED',
+          });
+          return;
+        }
+        const googleEmail = emailResult.email;
+        if (googleEmail !== requiredEmail) {
+          recordFailedLogin(ip, loginUsername);
           await appendActivityLog(
             sid,
             req.googleToken!,
-            parsed.username,
+            loginUsername,
             'LOGIN_GAGAL',
             'AUTH',
-            `Email Google (${googleEmail || 'tidak terverifikasi'}) tidak cocok dengan Email Disetujui.`,
+            `Email Google (${googleEmail}) tidak cocok dengan Email Disetujui.`,
           );
           res.status(403).json({
-            error: `Akses ditolak. Akun @${found.user.username} hanya disetujui untuk masuk menggunakan email ${requiredEmail} (email Google saat ini: ${googleEmail || 'tidak terverifikasi'}).`,
+            error: `Akses ditolak. Akun @${found.user.username} hanya disetujui untuk masuk menggunakan email ${requiredEmail} (email Google saat ini: ${googleEmail}).`,
             code: 'EMAIL_NOT_APPROVED',
           });
           return;
         }
       }
 
-      clearFailedLogins(ip, parsed.username);
+      clearFailedLogins(ip, loginUsername);
       const now = formatTimestamp();
       await withSpreadsheetLock(sid, async () => {
         const usersTable = parseSheetFromSnapshot(snapshot, CORE_SHEETS.USERS);
